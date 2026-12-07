@@ -29,7 +29,7 @@
   #hills { display: flex; gap: 4px; align-items: center; }
   #hills button { min-width: 30px; padding-left: 0; padding-right: 0; }
   #hval { min-width: 74px; text-align: center; }
-  #log { position: fixed; top: 64px; right: 18px; width: 270px; max-height: 70vh; overflow: auto; padding: 14px 16px; border-radius: 14px;
+  #log { position: fixed; top: 64px; right: 18px; width: 310px; max-height: 70vh; overflow: auto; padding: 14px 16px; border-radius: 14px;
     background: rgba(20,16,12,.72); border: 1px solid rgba(255,255,255,.3); backdrop-filter: blur(8px); font-size: 13px; color: #fff; }
   #log h3 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; opacity: .75; }
   #log .tot { display: flex; gap: 18px; margin-bottom: 12px; }
@@ -40,7 +40,7 @@
   #log td:last-child { text-align: right; }
   #log .muted { opacity: .65; }
   #log button { margin-top: 12px; font: inherit; font-size: 11px; color: #fff; background: none; border: 1px solid rgba(255,255,255,.35); border-radius: 999px; padding: 4px 10px; cursor: pointer; }
-  #log button.gpx { margin: 0 0 0 8px; padding: 1px 7px; font-size: 10px; }
+  #log button.gpx { margin: 0 0 0 5px; padding: 1px 6px; font-size: 10px; }
   body.clean #hud, body.clean #ctl, body.clean #log, body.clean #creditbox, body.clean #refine { display: none; }
   #refine { position: fixed; left: 30px; bottom: 96px; padding: 7px 12px; border-radius: 999px; font-size: 11px; letter-spacing: .06em;
     background: rgba(20,16,12,.55); border: 1px solid rgba(255,255,255,.3); backdrop-filter: blur(6px); display: flex; gap: 8px; align-items: center; }
@@ -2056,7 +2056,7 @@ const geoLib = await import('./js/geo.js');
     // a skip with the arrow keys jumps along the road: the track starts a new segment there
     const jump = lastS !== null && Math.abs(st.s - lastS) > 40 && Math.abs(Math.abs(st.s - lastS) - LEN) > 40;
     track.push([Math.round((now - Date.parse(ride.t)) / 100) / 10, +lat.toFixed(6), +lon.toFixed(6), +tp.p.y.toFixed(1), Math.round(st.power),
-      cad.rpm === null || !st.trainer ? -1 : Math.round(cad.rpm), jump ? 1 : 0]);
+      cad.rpm === null || !st.trainer ? -1 : Math.round(cad.rpm), jump ? 1 : 0, Math.round(st.dist * 10) / 10, Math.round(st.v * 100) / 100]);
     lastPt = now; lastS = st.s;
   }, 250);
   const saveTrack = () => {
@@ -2082,12 +2082,21 @@ ${segs.map(sg => '  <trkseg>\n' + sg.map(p => `   <trkpt lat="${p[1]}" lon="${p[
  </trk>
 </gpx>
 `;
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([out], { type: 'application/gpx+xml' }));
-    a.download = `golden-hour-ride-${r.t.slice(0, 10)}-${(r.c || 'ride').replace(/[^\w-]+/g, '-')}.gpx`;
-    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    download(new Blob([out], { type: 'application/gpx+xml' }), fileName(r, 'gpx'));
   }
-  st.gpx = () => gpx(ride); st.track = track;          // for checking
+  const fileName = (r, ext) => `golden-hour-ride-${r.t.slice(0, 10)}-${(r.c || 'ride').replace(/[^\w-]+/g, '-')}.${ext}`;
+  const download = (blob, name) => {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  // FIT: what Garmin Connect reads best, power included
+  async function fit(r) {
+    const pts = r.t === ride.t ? track : JSON.parse(localStorage.getItem(TRK + r.t) || '[]');
+    if (pts.length < 2) return;
+    const { fitFile } = await import('./js/fit.js');
+    download(new Blob([fitFile(Date.parse(r.t), pts)], { type: 'application/vnd.ant.fit' }), fileName(r, 'fit'));
+  }
+  st.gpx = () => gpx(ride); st.fit = () => fit(ride); st.track = track;          // for checking
   const save = () => {
     const now = performance.now();
     if (!document.hidden) ride.s += Math.min(10, (now - last) / 1000);
@@ -2105,13 +2114,14 @@ ${segs.map(sg => '  <trkseg>\n' + sg.map(p => `   <trkpt lat="${p[1]}" lon="${p[
     const today = new Date().toDateString(), sum = f => all.filter(f).reduce((a, r) => a + r.m, 0);
     const hasTrack = r => r.t === ride.t ? track.length > 0 : localStorage.getItem(TRK + r.t) !== null;
     const rows = all.slice(-10).reverse().map(r => `<tr><td>${day(r.t)}</td><td class="muted">${(COURSES.find(c => c.id === r.c) || COURSES[0]).short}</td><td class="muted">${mins(r.s)}</td><td>${km(r.m)} km</td>` +
-      `<td>${hasTrack(r) ? `<button class="gpx" data-t="${r.t}" title="Save this ride as a GPX file, for Garmin Connect, Strava and the like">GPX</button>` : ''}</td></tr>`).join('');
+      `<td>${hasTrack(r) ? `<button class="gpx" data-k="fit" data-t="${r.t}" title="Save this ride as a FIT file, for Garmin Connect (with power and cadence), Strava and the like">FIT</button>` +
+        `<button class="gpx" data-k="gpx" data-t="${r.t}" title="Save this ride as a GPX file (Garmin Connect leaves out the power from these)">GPX</button>` : ''}</td></tr>`).join('');
     box.innerHTML = `<h3>Ride log</h3><div class="tot"><div><b>${km(sum(r => new Date(r.t).toDateString() === today))}</b><span>km today</span></div>` +
       `<div><b>${km(sum(() => true))}</b><span>km in total</span></div><div><b>${all.length}</b><span>rides</span></div></div>` +
       (rows ? `<table>${rows}</table>` : `<div class="muted">Rides appear here after the first 100 m.</div>`) +
       (ok ? '' : `<div class="muted" style="margin-top:8px">This browser is not letting the page save, so the log will not be kept.</div>`) +
       (all.length ? `<button id="logclear">Clear log</button>` : '');
-    box.querySelectorAll('button.gpx').forEach(b => b.onclick = () => { save(); gpx(all.find(r => r.t === b.dataset.t)); });
+    box.querySelectorAll('button.gpx').forEach(b => b.onclick = () => { save(); (b.dataset.k === 'fit' ? fit : gpx)(all.find(r => r.t === b.dataset.t)); });
     const c = $('logclear'); if (c) c.onclick = () => { if (confirm('Delete the whole ride log from this browser?')) { try { localStorage.removeItem(KEY); } catch {} st.dist = 0; ride.s = 0; draw(); } };
   };
   btn.onclick = () => { box.hidden = !box.hidden; btn.classList.toggle('on', !box.hidden); if (!box.hidden) draw(); };

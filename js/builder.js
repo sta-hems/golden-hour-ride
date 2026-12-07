@@ -8,7 +8,9 @@ import { get, getJSON, sleep } from './net.js';
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
 const OSRM = 'https://routing.openstreetmap.de/routed-car/route/v1/driving/';
 const DGM_API = 'https://api.hoehendaten.de:14444/v1/rawtif';
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+// public Overpass servers, the most willing first (OSM wiki, Dec 2026): dresel.systems and VK (formerly maps.mail.ru) welcome apps;
+// overpass-api.de asks apps to go elsewhere, so it comes last. overpass.kumi.systems is gone.
+const OVERPASS = ['https://ovp.dresel.systems/api/interpreter', 'https://maps.vk.com/osm/tools/overpass/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass-api.de/api/interpreter'];
 const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/';
 const STEP = 5, CELL = 10, MARGIN = 900, CORRIDOR = 1100;
 

@@ -111,7 +111,7 @@ n_, e_ = max(n_, utm_to_ll(cE - HALF, cN + HALF)[0]), max(e_, utm_to_ll(cE + HAL
 bb = f'{s_:.5f},{w_:.5f},{n_:.5f},{e_:.5f}'
 query = f'[out:json][timeout:180];(way["building"]({bb});way["natural"="wood"]({bb});way["landuse"="forest"]({bb});relation["natural"="wood"]({bb});relation["landuse"="forest"]({bb});node["natural"="tree"]({bb});way["barrier"~"^(hedge|wall|retaining_wall)$"]({bb});node["place"~"^(city|town|village|suburb|hamlet)$"]({bb}););out geom;'
 def overpass(query, name):
-    for k, server in enumerate(('https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter')):
+    for k, server in enumerate(('https://ovp.dresel.systems/api/interpreter', 'https://maps.vk.com/osm/tools/overpass/api/interpreter', 'https://overpass-api.de/api/interpreter')):
         try:
             body = get(server, name, urllib.parse.urlencode({'data': query}).encode())
             return json.loads(body).get('elements', [])
