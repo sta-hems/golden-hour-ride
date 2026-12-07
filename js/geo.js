@@ -132,3 +132,31 @@ export function bytesToB64(bytes) {
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(s);
 }
+
+/* ---------- British National Grid (OSGB36) -> WGS84, for the Leckhampton course: a few metres, enough for a ride's track ---------- */
+export function osgbToLl(E, N) {
+  const a = 6377563.396, b = 6356256.909, F0 = 0.9996012717, lat0 = 49 * Math.PI / 180, lon0 = -2 * Math.PI / 180, N0 = -100000, E0 = 400000;
+  const e2 = 1 - b * b / (a * a), n = (a - b) / (a + b);
+  let lat = lat0, M = 0;
+  do {
+    lat = (N - N0 - M) / (a * F0) + lat;
+    const dl = lat - lat0, sl = lat + lat0;
+    M = b * F0 * ((1 + n + 5 / 4 * n * n + 5 / 4 * n ** 3) * dl - (3 * n + 3 * n * n + 21 / 8 * n ** 3) * Math.sin(dl) * Math.cos(sl)
+      + (15 / 8 * n * n + 15 / 8 * n ** 3) * Math.sin(2 * dl) * Math.cos(2 * sl) - 35 / 24 * n ** 3 * Math.sin(3 * dl) * Math.cos(3 * sl));
+  } while (Math.abs(N - N0 - M) >= 0.00001);
+  const s = Math.sin(lat), c = Math.cos(lat), t = Math.tan(lat);
+  const nu = a * F0 / Math.sqrt(1 - e2 * s * s), rho = a * F0 * (1 - e2) / (1 - e2 * s * s) ** 1.5, eta2 = nu / rho - 1;
+  const VII = t / (2 * rho * nu), VIII = t / (24 * rho * nu ** 3) * (5 + 3 * t * t + eta2 - 9 * t * t * eta2), IX = t / (720 * rho * nu ** 5) * (61 + 90 * t * t + 45 * t ** 4);
+  const X = 1 / (c * nu), XI = 1 / (c * 6 * nu ** 3) * (nu / rho + 2 * t * t), XII = 1 / (c * 120 * nu ** 5) * (5 + 28 * t * t + 24 * t ** 4);
+  const XIIA = 1 / (c * 5040 * nu ** 7) * (61 + 662 * t * t + 1320 * t ** 4 + 720 * t ** 6), dE = E - E0;
+  const p = lat - VII * dE ** 2 + VIII * dE ** 4 - IX * dE ** 6, l = lon0 + X * dE - XI * dE ** 3 + XII * dE ** 5 - XIIA * dE ** 7;
+  // OSGB36 (Airy 1830) -> WGS84 by a Helmert shift
+  const sp = Math.sin(p), cp = Math.cos(p), nu2 = a / Math.sqrt(1 - e2 * sp * sp);
+  const x1 = nu2 * cp * Math.cos(l), y1 = nu2 * cp * Math.sin(l), z1 = (1 - e2) * nu2 * sp;
+  const sc = -20.4894e-6, rx = 0.1502 / 206265, ry = 0.2470 / 206265, rz = 0.8421 / 206265;
+  const x2 = 446.448 + (1 + sc) * x1 - rz * y1 + ry * z1, y2 = -125.157 + rz * x1 + (1 + sc) * y1 - rx * z1, z2 = 542.06 - ry * x1 + rx * y1 + (1 + sc) * z1;
+  const a2 = 6378137, b2 = 6356752.3142, e22 = 1 - b2 * b2 / (a2 * a2), pr = Math.hypot(x2, y2);
+  let la = Math.atan2(z2, pr * (1 - e22)), prev;
+  do { prev = la; const nv = a2 / Math.sqrt(1 - e22 * Math.sin(la) ** 2); la = Math.atan2(z2 + e22 * nv * Math.sin(la), pr); } while (Math.abs(la - prev) > 1e-12);
+  return [la * 180 / Math.PI, Math.atan2(y2, x2) * 180 / Math.PI];
+}

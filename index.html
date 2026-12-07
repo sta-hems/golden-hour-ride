@@ -15,6 +15,7 @@
   #hud div { text-align: left; min-width: 70px; }
   #hud b { display: block; font-size: 30px; font-weight: 300; letter-spacing: -.01em; }
   #hud span { font-size: 10px; letter-spacing: .16em; text-transform: uppercase; opacity: .75; }
+  @media (max-width: 1100px) { #hud { gap: 14px; left: 20px; } #hud div { min-width: 50px; } #hud b { font-size: 24px; } }
   #ctl { position: fixed; top: 18px; right: 18px; left: 18px; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px 12px;
     font-size: 11px; letter-spacing: .08em; text-shadow: 0 1px 8px rgba(0,0,0,.6); }
   #ctl input { width: 150px; accent-color: #ffcf8f; }
@@ -39,6 +40,7 @@
   #log td:last-child { text-align: right; }
   #log .muted { opacity: .65; }
   #log button { margin-top: 12px; font: inherit; font-size: 11px; color: #fff; background: none; border: 1px solid rgba(255,255,255,.35); border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+  #log button.gpx { margin: 0 0 0 8px; padding: 1px 7px; font-size: 10px; }
   body.clean #hud, body.clean #ctl, body.clean #log, body.clean #creditbox, body.clean #refine { display: none; }
   #refine { position: fixed; left: 30px; bottom: 96px; padding: 7px 12px; border-radius: 999px; font-size: 11px; letter-spacing: .06em;
     background: rgba(20,16,12,.55); border: 1px solid rgba(255,255,255,.3); backdrop-filter: blur(6px); display: flex; gap: 8px; align-items: center; }
@@ -70,6 +72,7 @@
   <div><b id="h-pw">220</b><span>watts</span></div>
   <div><b id="h-sp">0.0</b><span>km/h</span></div>
   <div><b id="h-gr">0.0</b><span>gradient %</span></div>
+  <div title="Pedalling cadence from the trainer"><b id="h-cad">–</b><span>rpm</span></div>
   <div><b id="h-di">0.00</b><span>km</span></div>
 </div>
 <div id="ctl">
@@ -1661,6 +1664,8 @@ function setWeather(name, instant) {
   u.uA.value = was[0]; u.uH.value.copy(was[1]); u.uZ.value.copy(was[2]); u.uPaint.value = was[3];
   wxName = name; $('wx').textContent = 'Weather: ' + (WX_LABEL[name] || name);
 }
+const WINTER_SNOW = { golden: 0.25, overcast: 0.6, rain: 1, mist: 0.45, starry: 0.35, snow: 1 };
+let winterSnow = 0;
 function stepWeather(dt) {
   const k = Math.min(1, dt * (SCENERY !== null ? 0.07 : 1.2));
   for (const key in wx) {
@@ -1676,8 +1681,12 @@ function stepWeather(dt) {
   uCloud.value = wx.cloud; uMote.value = wx.mote; uLid.value = wx.dome; uSunAmt.value = Math.min(1, wx.sun / 10); uWinLit.value = wx.lit;
   uCloudLit.value.fromArray(wx.cLit); uCloudDark.value.fromArray(wx.cDark); uCloudHaze.value.fromArray(wx.fogCol);
   terrainMat.color.setScalar(wx.ground);                                          // wet ground is darker
-  rainU.uRain.value = wx.rain; rainMesh.visible = wx.rain > 0.01;
-  uSnow.value = wx.snow; snowMesh.visible = wx.snow > 0.01;
+  // in winter the rain comes down as snow, and a few flakes drift through in any weather
+  const wSnow = season === 'winter' ? (WINTER_SNOW[wxName] ?? 0.3) : 0;
+  winterSnow += (wSnow - winterSnow) * Math.min(1, dt * 0.8);
+  const rainNow = wx.rain * (1 - winterSnow / Math.max(0.01, WINTER_SNOW.rain) * (wSnow ? 1 : 0)), snowNow = Math.max(wx.snow, winterSnow);
+  rainU.uRain.value = Math.max(0, rainNow); rainMesh.visible = rainNow > 0.01;
+  uSnow.value = snowNow; snowMesh.visible = snowNow > 0.01;
   road.material.roughness = wx.rough; road.material.color.setScalar(wx.tint);     // wet tarmac: darker and glossier
   renderer.toneMappingExposure = wx.expo;
 }
@@ -1912,6 +1921,37 @@ async function sendGrade() {
   bike.busy = false;
 }
 
+/* Cadence. A trainer with FTMS sends it in its Indoor Bike Data (ergoFACE does, for the Daum); others send crank
+   revolutions with the power, and the cadence comes from how fast they add up. */
+const cad = { rpm: null, at: 0, revs: null, time: 0, ftms: false }; st.cad = cad;
+const setCadence = rpm => { cad.rpm = Math.max(0, Math.min(250, rpm)); cad.at = performance.now(); };
+function crankCadence(d) {                               // Cycling Power Measurement: crank revolution data, if present
+  if (cad.ftms || d.byteLength < 4) return;
+  const f = d.getUint16(0, true); if (!(f & 0x20)) return;
+  let o = 4 + (f & 0x01 ? 1 : 0) + (f & 0x04 ? 2 : 0) + (f & 0x10 ? 6 : 0);
+  if (d.byteLength < o + 4) return;
+  const revs = d.getUint16(o, true), time = d.getUint16(o + 2, true);
+  if (cad.revs !== null) {
+    const dr = (revs - cad.revs + 65536) % 65536, dt = ((time - cad.time + 65536) % 65536) / 1024;
+    if (dt > 0) setCadence(dr / dt * 60); else if (performance.now() - cad.at > 3000) setCadence(0);
+  }
+  cad.revs = revs; cad.time = time;
+}
+function bikeData(d) {                                   // FTMS Indoor Bike Data: the fields present are set in the flags
+  if (d.byteLength < 2) return;
+  const f = d.getUint16(0, true); let o = 2;
+  if (!(f & 0x01)) o += 2;                               // instantaneous speed
+  if (f & 0x02) o += 2;                                  // average speed
+  if (f & 0x04 && d.byteLength >= o + 2) { cad.ftms = true; setCadence(d.getUint16(o, true) / 2); }
+}
+async function ftmsData(server) {
+  try {
+    const ch = await (await server.getPrimaryService(FTMS)).getCharacteristic(0x2AD2);
+    await ch.startNotifications();
+    ch.addEventListener('characteristicvaluechanged', e => bikeData(e.target.value));
+  } catch (err) {}                                       // no Indoor Bike Data: cadence from the crank, if anything
+}
+
 async function ftmsStart(server) {
   try {
     const point = await (await server.getPrimaryService(FTMS)).getCharacteristic(FTMS_POINT);
@@ -1934,7 +1974,7 @@ async function useTrainer(dev) {
   const svc = await server.getPrimaryService('cycling_power');
   const ch = await svc.getCharacteristic('cycling_power_measurement');
   await ch.startNotifications();
-  ch.addEventListener('characteristicvaluechanged', e => { st.trainer = true; setTarget(e.target.value.getInt16(2, true)); });
+  ch.addEventListener('characteristicvaluechanged', e => { st.trainer = true; const d = e.target.value; setTarget(d.getInt16(2, true)); crankCadence(d); });
   if (!watched.has(dev)) {
     watched.add(dev);
     dev.addEventListener('gattserverdisconnected', () => {
@@ -1944,6 +1984,8 @@ async function useTrainer(dev) {
   }
   bike.dev = bike.known = dev; bike.tries = 0; $('bt').title = dev.name || '';
   try { localStorage.setItem(TRAINER_KEY, JSON.stringify({ id: dev.id, name: dev.name || '' })); } catch {}
+  Object.assign(cad, { rpm: null, revs: null, ftms: false });
+  await ftmsData(server);
   await ftmsStart(server);
   if (dev.gatt.connected) btLabel();
 }
@@ -1993,12 +2035,59 @@ setHills(HILLS * 100);
 if (resume && resume.trainer) setTimeout(() => $('bt').click(), 300);     // rejoin the trainer you had (works for one the browser already knows)
 
 /* ---------- ride log: distance ridden, kept in this browser (localStorage) ---------- */
+const geoLib = await import('./js/geo.js');
 {
   const KEY = 'golden-hour-ride-log', MIN = 100;         // rides under 100 m are not kept
   const load = () => { try { const a = JSON.parse(localStorage.getItem(KEY)); return Array.isArray(a) ? a : []; } catch { return []; } };
   const ride = { t: resume ? resume.logT : new Date().toISOString(), c: COURSE, m: 0, s: resume ? resume.secs : 0 };
   st.logRide = ride;
   let last = performance.now(), ok = true;
+
+  // The track, for Garmin Connect and the like: a point every second while the wheels turn, with height, power and
+  // cadence. Only on real courses (the invented valley is nowhere). The last 12 rides' tracks are kept.
+  const TRK = 'golden-hour-ride-track-', toLl = !real ? null : real.zone ? (x, z) => geoLib.utmToLl(real.origin[0] + x, real.origin[1] - z, real.zone)
+    : (x, z) => geoLib.osgbToLl(real.origin[0] + x, real.origin[1] - z);
+  const track = (() => { try { return JSON.parse(localStorage.getItem(TRK + ride.t)) || []; } catch { return []; } })();
+  const tp = mkPose(); let lastPt = 0, lastS = null;
+  if (toLl) setInterval(() => {
+    const now = Date.now();
+    if (st.v < 0.5 || document.hidden || now - lastPt < 950) return;
+    at(st.s, tp); const [lat, lon] = toLl(tp.p.x, tp.p.z);
+    // a skip with the arrow keys jumps along the road: the track starts a new segment there
+    const jump = lastS !== null && Math.abs(st.s - lastS) > 40 && Math.abs(Math.abs(st.s - lastS) - LEN) > 40;
+    track.push([Math.round((now - Date.parse(ride.t)) / 100) / 10, +lat.toFixed(6), +lon.toFixed(6), +tp.p.y.toFixed(1), Math.round(st.power),
+      cad.rpm === null || !st.trainer ? -1 : Math.round(cad.rpm), jump ? 1 : 0]);
+    lastPt = now; lastS = st.s;
+  }, 250);
+  const saveTrack = () => {
+    if (!track.length || ride.m < MIN) return;
+    try {
+      localStorage.setItem(TRK + ride.t, JSON.stringify(track));
+      const keys = Object.keys(localStorage).filter(k => k.startsWith(TRK)).sort();       // ISO times sort by date
+      for (const k of keys.slice(0, -12)) localStorage.removeItem(k);
+    } catch {}
+  };
+  const xml = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  function gpx(r) {
+    const pts = r.t === ride.t ? track : JSON.parse(localStorage.getItem(TRK + r.t) || '[]');
+    if (!pts.length) return;
+    const t0 = Date.parse(r.t), name = (COURSES.find(c => c.id === r.c) || { name: r.c }).name, segs = [[]];
+    for (const p of pts) { if (p[6] && segs.at(-1).length) segs.push([]); segs.at(-1).push(p); }
+    const out = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Golden Hour Ride" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd http://www.garmin.com/xmlschemas/TrackPointExtension/v1 http://www.garmin.com/xmlschemas/TrackPointExtensionv1.xsd">
+ <metadata><name>${xml(name)}</name><time>${new Date(t0).toISOString()}</time></metadata>
+ <trk><name>${xml(name)} (Golden Hour Ride)</name><type>cycling</type>
+${segs.map(sg => '  <trkseg>\n' + sg.map(p => `   <trkpt lat="${p[1]}" lon="${p[2]}"><ele>${p[3]}</ele><time>${new Date(t0 + p[0] * 1000).toISOString().replace(/\.\d+Z/, 'Z')}</time>` +
+      `<extensions><power>${p[4]}</power>${p[5] >= 0 ? `<gpxtpx:TrackPointExtension><gpxtpx:cad>${p[5]}</gpxtpx:cad></gpxtpx:TrackPointExtension>` : ''}</extensions></trkpt>`).join('\n') + '\n  </trkseg>').join('\n')}
+ </trk>
+</gpx>
+`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([out], { type: 'application/gpx+xml' }));
+    a.download = `golden-hour-ride-${r.t.slice(0, 10)}-${(r.c || 'ride').replace(/[^\w-]+/g, '-')}.gpx`;
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  st.gpx = () => gpx(ride); st.track = track;          // for checking
   const save = () => {
     const now = performance.now();
     if (!document.hidden) ride.s += Math.min(10, (now - last) / 1000);
@@ -2006,6 +2095,7 @@ if (resume && resume.trainer) setTimeout(() => $('bt').click(), 300);     // rej
     if (ride.m < MIN) return;
     const all = load().filter(r => r.t !== ride.t); all.push({ ...ride, s: Math.round(ride.s) });
     try { localStorage.setItem(KEY, JSON.stringify(all.slice(-300))); ok = true; } catch { ok = false; }
+    saveTrack();
   };
   const km = m => (m / 1000).toFixed(m < 99950 ? 1 : 0), box = $('log'), btn = $('logbtn');
   const day = t => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
@@ -2013,12 +2103,15 @@ if (resume && resume.trainer) setTimeout(() => $('bt').click(), 300);     // rej
   const draw = () => {
     const all = load().filter(r => r.t !== ride.t); if (st.dist >= MIN) all.push({ ...ride, m: Math.round(st.dist) });
     const today = new Date().toDateString(), sum = f => all.filter(f).reduce((a, r) => a + r.m, 0);
-    const rows = all.slice(-10).reverse().map(r => `<tr><td>${day(r.t)}</td><td class="muted">${(COURSES.find(c => c.id === r.c) || COURSES[0]).short}</td><td class="muted">${mins(r.s)}</td><td>${km(r.m)} km</td></tr>`).join('');
+    const hasTrack = r => r.t === ride.t ? track.length > 0 : localStorage.getItem(TRK + r.t) !== null;
+    const rows = all.slice(-10).reverse().map(r => `<tr><td>${day(r.t)}</td><td class="muted">${(COURSES.find(c => c.id === r.c) || COURSES[0]).short}</td><td class="muted">${mins(r.s)}</td><td>${km(r.m)} km</td>` +
+      `<td>${hasTrack(r) ? `<button class="gpx" data-t="${r.t}" title="Save this ride as a GPX file, for Garmin Connect, Strava and the like">GPX</button>` : ''}</td></tr>`).join('');
     box.innerHTML = `<h3>Ride log</h3><div class="tot"><div><b>${km(sum(r => new Date(r.t).toDateString() === today))}</b><span>km today</span></div>` +
       `<div><b>${km(sum(() => true))}</b><span>km in total</span></div><div><b>${all.length}</b><span>rides</span></div></div>` +
       (rows ? `<table>${rows}</table>` : `<div class="muted">Rides appear here after the first 100 m.</div>`) +
       (ok ? '' : `<div class="muted" style="margin-top:8px">This browser is not letting the page save, so the log will not be kept.</div>`) +
       (all.length ? `<button id="logclear">Clear log</button>` : '');
+    box.querySelectorAll('button.gpx').forEach(b => b.onclick = () => { save(); gpx(all.find(r => r.t === b.dataset.t)); });
     const c = $('logclear'); if (c) c.onclick = () => { if (confirm('Delete the whole ride log from this browser?')) { try { localStorage.removeItem(KEY); } catch {} st.dist = 0; ride.s = 0; draw(); } };
   };
   btn.onclick = () => { box.hidden = !box.hidden; btn.classList.toggle('on', !box.hidden); if (!box.hidden) draw(); };
@@ -2129,13 +2222,14 @@ setSeason(new URLSearchParams(location.search).get('season') || (() => { try { r
 EXT_WORDS.push([/\b(spring|frühling|frühjahr)\b/, 'Spring', () => setSeason('spring')], [/\b(summer|sommer)\b/, 'Summer', () => setSeason('summer')],
   [/\b(autumn|fall|herbst)\b/, 'Autumn', () => setSeason('autumn')], [/\b(winter)\b/, 'Winter', () => setSeason('winter')]);
 
-/* ---------- add-ons (js/): web radio, news boards, oncoming traffic ---------- */
+/* ---------- add-ons (js/): web radio, news boards, oncoming traffic, the map, town signs and lamps, the bike light ---------- */
 const frameHooks = [];
 {
   const ctx = { scene, camera, P, T, R, N, LEN, at, mkPose, meshH, nearRoad, nearSide, onBridge, st, LANE, COURSE_INFO, real, rnd, $,
+    lit: () => uWinLit.value,                          // how dark it is: 0.3 by day to 1 under the stars
     audio: () => (audio ? audio.ac : null),
     addVoice: (pattern, label, action) => EXT_WORDS.push([pattern, label, action]) };
-  for (const name of ['radio', 'news', 'traffic', 'minimap']) {
+  for (const name of ['radio', 'news', 'traffic', 'minimap', 'towns', 'bikelight']) {
     try { const f = await (await import(`./js/${name}.js`)).init(ctx); if (typeof f === 'function') frameHooks.push(f); }
     catch (err) { console.warn(`add-on ${name}:`, err); }
   }
@@ -2239,14 +2333,14 @@ function tick() {
   rays.uniforms.uSunUv.value.set(sunNdc.x * 0.5 + 0.5, sunNdc.y * 0.5 + 0.5);
   rays.uniforms.uAmt.value = 0.25 * wx.rays * smooth(0.1, 0.6, camera.getWorldDirection(fwd).dot(sunDir));
   lens.uniforms.uSpeed.value = Math.min(1, st.v / 22);
-  lens.uniforms.uTime.value = uTime.value; lens.uniforms.uRain.value = wx.rain; lens.uniforms.uPaint.value = wx.paint;
+  lens.uniforms.uTime.value = uTime.value; lens.uniforms.uRain.value = rainU.uRain.value; lens.uniforms.uPaint.value = wx.paint;
   if (audio) {
     const t = audio.ac.currentTime;
     const rideL = soundLevel('ride');
     audio.wind.g.gain.setTargetAtTime(Math.min(0.5, st.v * st.v / 400 * 0.35) * rideL, t, 0.2);
     audio.wind.f.frequency.setTargetAtTime(300 + st.v * 40, t, 0.2);
     audio.tyre.g.gain.setTargetAtTime(Math.min(0.35, st.v / 15 * 0.25) * rideL, t, 0.2);
-    audio.rain.g.gain.setTargetAtTime(wx.rain * 0.1 * soundLevel('weather'), t, 0.4);
+    audio.rain.g.gain.setTargetAtTime(rainU.uRain.value * 0.1 * soundLevel('weather'), t, 0.4);
   }
 
   huT -= dt;
@@ -2257,6 +2351,8 @@ function tick() {
     $('h-sp').textContent = (st.v * 3.6).toFixed(1);
     $('h-gr').textContent = (grade >= 0 ? '+' : '') + grade.toFixed(1);
     $('h-di').textContent = (st.dist / 1000).toFixed(2);
+    if (cad.rpm !== null && performance.now() - cad.at > 4000) cad.rpm = 0;          // no news from the cranks: not pedalling
+    $('h-cad').textContent = st.trainer && cad.rpm !== null ? cad.rpm.toFixed(0) : '–';
   }
 
   composer.render();

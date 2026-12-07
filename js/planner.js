@@ -42,6 +42,8 @@ export async function togglePlanner({ current }) {
     <div class="row"><button id="pl-add">+ Add a place</button><label style="margin-left:auto"><input type="checkbox" id="pl-loop"> back to the start</label></div>
     <div class="row"><input type="text" id="pl-name" placeholder="Name (optional)"></div>
     <div class="row"><button class="go" id="pl-build">Build the course</button><span class="muted">Germany only · places or “lat, lon”</span></div>
+    <div class="row"><button id="pl-gpx" title="A track from Garmin Connect, Komoot, Strava or your bike computer: the course follows it exactly">Load a GPX file…</button><span class="muted">or ride a track you have</span>
+      <input type="file" id="pl-file" accept=".gpx,application/gpx+xml" hidden></div>
     <div class="muted" style="font-size:11px">For a round trip, give three places or more, so the way back can take other roads. You can set off within a minute: the route starts on quick terrain, and the 1 m survey heights follow while you ride.</div>
     <pre id="pl-log"></pre>
     <h3 style="margin-top:16px">Your routes</h3>
@@ -86,6 +88,37 @@ export async function togglePlanner({ current }) {
       go.onclick = () => ride(id); logBox.after(go);
     } catch (err) { log('Stopped: ' + err.message); }
     $('pl-build').disabled = false;
+  };
+
+  // A GPX track: the course follows it as it is, with no routing; the places are only its two ends.
+  $('pl-gpx').onclick = () => $('pl-file').click();
+  $('pl-file').onchange = async () => {
+    const file = $('pl-file').files[0]; $('pl-file').value = '';
+    if (!file) return;
+    $('pl-build').disabled = $('pl-gpx').disabled = true; logBox.textContent = '';
+    try {
+      const doc = new DOMParser().parseFromString(await file.text(), 'application/xml');
+      if (doc.querySelector('parsererror')) throw new Error('that file is not a GPX file');
+      let pts = [...doc.getElementsByTagName('trkpt')];
+      if (!pts.length) pts = [...doc.getElementsByTagName('rtept')];
+      const track = pts.map(p => [+p.getAttribute('lat'), +p.getAttribute('lon')]).filter(p => isFinite(p[0]) && isFinite(p[1]) && (p[0] || p[1]));
+      if (track.length < 2) throw new Error('there is no track in that file');
+      const { haversine } = await import('./geo.js');
+      const loop = haversine(track[0], track[track.length - 1]) < 150;              // ends where it started: a round trip
+      if (loop) track.pop();
+      const title = $('pl-name').value.trim() || doc.querySelector('trk > name, rte > name, metadata > name')?.textContent.trim() || file.name.replace(/\.gpx$/i, '');
+      const end = (p, n) => ({ lat: p[0], lon: p[1], name: n, label: n });
+      log(`${file.name}: ${track.length} points${loop ? ', a round trip' : ''}`);
+      const { buildCourse } = await import('./builder.js');
+      const { id, warnings } = await buildCourse({ places: [end(track[0], title + ' (start)'), end(track[track.length - 1], title + (loop ? ' (back)' : ' (end)'))],
+        names: [title], loop, name: title, quality: 'quick', track }, log);
+      log('The 1 m survey heights load in the background while you ride.');
+      for (const w of warnings) { const s = document.createElement('div'); s.className = 'warn'; s.textContent = '⚠ ' + w; logBox.append('\n'); logBox.append(s); }
+      await drawList();
+      const go = document.createElement('button'); go.className = 'go'; go.textContent = 'Ride it now'; go.style.marginTop = '8px';
+      go.onclick = () => ride(id); logBox.after(go);
+    } catch (err) { log('Stopped: ' + err.message); }
+    $('pl-build').disabled = $('pl-gpx').disabled = false;
   };
 
   const ride = id => { const q = new URLSearchParams(location.search); q.set('course', id); location.search = q.toString(); };
