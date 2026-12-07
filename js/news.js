@@ -34,23 +34,25 @@ function wrap(g, text, maxW, maxLines) {
   return lines;
 }
 
+// Headline only, in big type: at riding speed there are a few seconds to read it. The teaser was too small to read.
 function paint(canvas, feed, item) {
-  const g = canvas.getContext('2d'), W = canvas.width, H = canvas.height;
-  g.fillStyle = '#f5f2ea'; g.fillRect(0, 0, W, H);
-  g.fillStyle = feed.bg; g.fillRect(0, 0, W, 118);
-  g.fillStyle = feed.tag; g.fillRect(0, 118, W, 8);
-  g.fillStyle = feed.fg; g.font = '700 62px Helvetica, Arial, sans-serif'; g.textBaseline = 'middle';
-  g.fillText(feed.name, 44, 62);
+  const g = canvas.getContext('2d'), W = canvas.width, H = canvas.height, M = 64, BAR = 150;
+  g.fillStyle = '#fbfaf6'; g.fillRect(0, 0, W, H);
+  g.fillStyle = feed.bg; g.fillRect(0, 0, W, BAR);
+  g.fillStyle = feed.tag; g.fillRect(0, BAR, W, 12);
+  g.fillStyle = feed.fg; g.font = '700 84px Helvetica, Arial, sans-serif'; g.textBaseline = 'middle';
+  g.fillText(feed.name, M, BAR / 2 + 2);
   if (item) {
-    g.font = '500 34px Helvetica, Arial, sans-serif'; g.textAlign = 'right';
-    g.fillText(item.time.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }), W - 44, 64); g.textAlign = 'left';
-    g.fillStyle = '#16181c'; g.font = '700 58px Helvetica, Arial, sans-serif'; g.textBaseline = 'top';
-    const head = wrap(g, item.title, W - 88, 3);
-    head.forEach((l, i) => g.fillText(l, 44, 160 + i * 68));
-    g.fillStyle = '#3b3f46'; g.font = '400 38px Helvetica, Arial, sans-serif';
-    wrap(g, item.text, W - 88, 3).forEach((l, i) => g.fillText(l, 44, 175 + head.length * 68 + i * 48));
+    g.font = '600 60px Helvetica, Arial, sans-serif'; g.textAlign = 'right';
+    g.fillText(item.time.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }), W - M, BAR / 2 + 4); g.textAlign = 'left';
+    g.fillStyle = '#111316'; g.textBaseline = 'top';
+    // as big as the headline allows: four lines at most, the type shrinking from 150 px to 96 px for long ones
+    let size = 150, lines;
+    for (; ; size -= 6) { g.font = `700 ${size}px Helvetica, Arial, sans-serif`; lines = wrap(g, item.title, W - 2 * M, 4); if (size <= 96 || !lines.at(-1).endsWith('…')) break; }
+    const lh = size * 1.14, top = BAR + 12 + (H - BAR - 12 - lines.length * lh) / 2;
+    lines.forEach((l, i) => g.fillText(l, M, top + i * lh + size * 0.06));
   } else {
-    g.fillStyle = '#8a8d93'; g.font = '500 40px Helvetica, Arial, sans-serif'; g.textBaseline = 'top'; g.fillText('No news just now', 44, 170);
+    g.fillStyle = '#8a8d93'; g.font = '500 70px Helvetica, Arial, sans-serif'; g.textBaseline = 'middle'; g.fillText('No news just now', M, (BAR + H) / 2);
   }
 }
 
@@ -71,23 +73,24 @@ export async function init(ctx) {
   const side = Math.sign(LANE) || 1, boards = [];
   const postMat = new THREE.MeshStandardMaterial({ color: 0x5a5e63, metalness: 0.6, roughness: 0.45 });
   const frameMat = new THREE.MeshStandardMaterial({ color: 0x2b2d31, metalness: 0.3, roughness: 0.6 });
-  const BW = 4.4, BH = 2.75, LIFT = 2.1;
+  const BW = 5.6, BH = 3.15, LIFT = 1.9, OFF = 7.5;      // a large poster board, 7.5 m from the middle of the road
   for (let s = 350 + rnd() * 300; s < LEN - 400; s += 1000 + rnd() * 500) {
     let i = -1;
     for (let tries = 0, ss = s; tries < 12; tries++, ss += 25) {
-      const k = Math.floor(ss / LEN * N) % N, x = P[k].x + R[k].x * side * 8, z = P[k].z + R[k].z * side * 8, sd = nearSide(x, z);
+      const k = Math.floor(ss / LEN * N) % N, x = P[k].x + R[k].x * side * OFF, z = P[k].z + R[k].z * side * OFF, sd = nearSide(x, z);
       let bridge = false; for (let d = -20; d <= 20; d++) if (onBridge[(k + d + N) % N]) bridge = true;
       if (!bridge && !(sd && sd.d < 6)) { i = k; break; }
     }
     if (i < 0) continue;
-    const x = P[i].x + R[i].x * side * 8, z = P[i].z + R[i].z * side * 8, y = Math.min(meshH(x, z), P[i].y);
-    const face = new THREE.Vector3(-T[i].x * 0.9 - R[i].x * side * 0.45, 0, -T[i].z * 0.9 - R[i].z * side * 0.45).normalize();   // toward the oncoming rider, turned a little to the road
+    const x = P[i].x + R[i].x * side * OFF, z = P[i].z + R[i].z * side * OFF, y = Math.min(meshH(x, z), P[i].y);
+    const face = new THREE.Vector3(-T[i].x - R[i].x * side * 0.3, 0, -T[i].z - R[i].z * side * 0.3).normalize();   // toward the oncoming rider, turned a little to the road
     const b = new THREE.Group();
     b.position.set(x, y, z); b.rotation.y = Math.atan2(face.x, face.z);
-    const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 640;
+    const canvas = document.createElement('canvas'); canvas.width = 2048; canvas.height = 1152;
     const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 16; tex.generateMipmaps = true; tex.minFilter = THREE.LinearMipmapLinearFilter;
     // the poster sits 5 cm proud of the frame and is pulled forward in the depth test, so the two never fight (that flickered)
-    const panelMat = new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.16, roughness: 0.85,
+    // lit from behind, like a city poster board: its own colours, not washed out by the haze or the low sun
+    const panelMat = new THREE.MeshBasicMaterial({ map: tex, fog: false, toneMapped: false, color: 0xe8e8e8,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     const panel = new THREE.Mesh(new THREE.PlaneGeometry(BW, BH), panelMat); panel.position.set(0, LIFT + BH / 2, 0.03);
     const frame = new THREE.Mesh(new THREE.BoxGeometry(BW + 0.2, BH + 0.2, 0.12), frameMat); frame.position.set(0, LIFT + BH / 2, -0.08);
