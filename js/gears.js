@@ -19,12 +19,12 @@ export async function init(ctx) {
   // the gear in the bar at the bottom, with a − and + to shift
   const box = document.createElement('div'); box.id = 'gearbox';
   box.title = `Gear on the Daum, through ergoFACE at ${host}. Page Up / Page Down to shift, or say “hochschalten” / “runterschalten”`;
-  box.innerHTML = '<b><button class="g" data-d="minus" aria-label="Shift down">−</button><span id="h-gear">–</span><button class="g" data-d="plus" aria-label="Shift up">+</button></b><span>gear</span>';
+  box.innerHTML = '<b><button class="g" data-d="minus" aria-label="Shift down">−</button><i id="h-gear">–</i><button class="g" data-d="plus" aria-label="Shift up">+</button></b><span>gear</span>';
   ctx.$('h-di').parentElement.before(box);
   const css = document.createElement('style');
-  css.textContent = `#gearbox b { display: flex; align-items: center; gap: 6px; }
+  css.textContent = `#gearbox b { display: flex; align-items: center; gap: 6px; } #gearbox i { font-style: normal; min-width: 1.1em; text-align: center; }
     #gearbox button.g { font: inherit; font-size: 15px; line-height: 1; width: 22px; height: 22px; padding: 0; border-radius: 50%; color: #fff; cursor: pointer;
-      background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.4); opacity: .8; }
+      background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.4); opacity: .8; pointer-events: auto; }   /* the bar lets clicks through */
     #gearbox button.g:hover { opacity: 1; background: rgba(255,255,255,.22); }
     #gearbox.off { opacity: .45; } #gearbox.off button.g { display: none; }`;
   document.head.append(css);

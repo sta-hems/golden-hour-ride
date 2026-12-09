@@ -72,7 +72,7 @@
 <body>
 <canvas id="c"></canvas>
 <div id="hud">
-  <div><b id="h-pw">220</b><span>watts</span></div>
+  <div><b id="h-pw">0</b><span>watts</span></div>
   <div><b id="h-sp">0.0</b><span>km/h</span></div>
   <div><b id="h-gr">0.0</b><span>gradient %</span></div>
   <div title="Pedalling cadence from the trainer"><b id="h-cad">–</b><span>rpm</span></div>
@@ -80,7 +80,7 @@
 </div>
 <div id="ctl">
   <span>POWER</span>
-  <input id="pwr" type="range" min="0" max="600" step="5" value="220" aria-label="Power in watts">
+  <input id="pwr" type="range" min="0" max="600" step="5" value="0" aria-label="Power in watts">
   <span>↑ ↓ keys</span>
   <button id="skip" title="Jump 250 m up the road (→ key; ← goes back)">Skip 250 m ›</button>
   <button id="sound" title="Sound mixer: wind and tyres, rain, traffic and radio">Sound</button>
@@ -91,7 +91,7 @@
   <button id="houses" hidden title="Houses: all, only those further off (simple shapes look best from a distance), or none. Point at it to choose; a click goes to the next">Houses: all</button>
   <button id="wx" title="Weather. Point at it to choose; a click goes to the next">Weather: Golden</button>
   <button id="bt">Connect trainer</button>
-  <span id="hills" title="How much of each hill a smart trainer makes you feel. Turn it down if the climbs are too hard; 0 % is flat."><button id="hless" aria-label="Make hills easier">−</button><span id="hval">Hills 50 %</span><button id="hmore" aria-label="Make hills harder">+</button></span>
+  <span id="hills" title="How much of each hill and descent you feel on the trainer and in your speed: 100 % is the real road. Turn it down to make the whole ride easier; 0 % is flat."><button id="hless" aria-label="Make hills easier">−</button><span id="hval">Hills 100 %</span><button id="hmore" aria-label="Make hills harder">+</button></span>
   <button id="clean" title="Hide everything on screen (H key, or say “hide”). Press H, click, or say “show” to bring it back">Hide info</button>
   <button id="logbtn" title="Distance you have ridden, kept in this browser">Log</button>
 </div>
@@ -1826,13 +1826,13 @@ addEventListener('resize', () => {
 
 /* ---------- input: keys, slider, smart trainer ---------- */
 const START = real ? COURSE_INFO.start || 0 : 0;     // Leckhampton: 850, on the lane about 150 m below where the hill steepens
-const st = { s: START, v: 6, power: 220, target: 220, dist: 0, trainer: false };
+const st = { s: START, v: 0, power: 0, target: 0, dist: 0, trainer: false };     // standing at the start, until you pedal (or press ↑)
 // back from switching a planned route to its survey heights: carry on from the same spot, as the same ride
 const RESUME_KEY = 'golden-hour-ride-resume';
 let resume = null;
 try { resume = JSON.parse(sessionStorage.getItem(RESUME_KEY) || 'null'); sessionStorage.removeItem(RESUME_KEY); } catch {}
 if (resume && (resume.course !== COURSE || Date.now() - resume.t > 120000)) resume = null;
-if (resume) { Object.assign(st, { s: resume.s, dist: resume.dist, target: resume.target, power: resume.target, v: resume.v || 6 }); $('pwr').value = resume.target; }
+if (resume) { Object.assign(st, { s: resume.s, dist: resume.dist, target: resume.target, power: resume.target, v: resume.v || 0 }); $('pwr').value = resume.target; }
 window.ride = st; st.haze = hazeCol; st.built = st0;
 st.probe = (x, z) => { const r = nearRoad(x, z), sd = nearSide(x, z); return { mesh: meshH(x, z), road: r && { d: r.d, y: r.y, i: r.i }, side: sd && { d: sd.d, y: sd.y } }; };   // for checking: ground and road heights at a point
 st.groundAt = (x, z) => meshH(x, z);
@@ -1862,12 +1862,12 @@ $('skip').addEventListener('click', () => skip(250));
 const FTMS = 0x1826, FTMS_POINT = 0x2AD9;          // service, and its Fitness Machine Control Point
 const OP_CONTROL = 0x00, OP_SIM = 0x11, OP_REPLY = 0x80, OP_OK = 0x01, OP_HELD = 0x05;
 const bike = { dev: null, known: null, point: null, busy: false, sent: 0, at: 0, fails: 0, timer: 0, tries: 0 };
-// How much of the road's gradient the trainer is asked to feel. Half by default, like most indoor games,
-// so a 10 % climb pedals like 5 %; descents count half again. ?hills=100 gives the full gradient, ?hills=0 none.
-const HILLS_KEY = 'golden-hour-ride-hills';         // kept in this browser; ?hills= sets it for one visit
+// How much of the road's gradient you feel, on the trainer and in your speed alike, climbs and descents the same.
+// The real road (100 %) by default; turn it down to make the whole ride easier. ?hills=50 halves it, ?hills=0 is flat.
+const HILLS_KEY = 'golden-hour-ride-hills2';        // kept in this browser; ?hills= sets it for one visit (new key: the default is now 100)
 let HILLS = (() => {
   const q = new URLSearchParams(location.search).get('hills');
-  let n = 50; try { const k = localStorage.getItem(HILLS_KEY); if (k !== null && isFinite(+k)) n = +k; } catch {}
+  let n = 100; try { const k = localStorage.getItem(HILLS_KEY); if (k !== null && isFinite(+k)) n = +k; } catch {}
   if (q !== null && q !== '' && isFinite(+q)) n = +q;
   return Math.max(0, Math.min(100, n)) / 100;
 })();
@@ -1917,7 +1917,7 @@ function simParams(gradePct) {
 
 // about once a second, or sooner when the gradient has moved by more than 0.5 %
 async function sendGrade() {
-  const now = performance.now(), g = Math.max(-20, Math.min(20, grade)) * (grade > 0 ? HILLS : HILLS * 0.5), wait = now - bike.at;
+  const now = performance.now(), g = Math.max(-20, Math.min(20, grade)) * HILLS, wait = now - bike.at;
   if (!bike.point || bike.busy || wait < 250 || (wait < 1000 && Math.abs(g - bike.sent) <= 0.5)) return;
   bike.busy = true; bike.at = now;
   const point = bike.point;
@@ -2201,7 +2201,7 @@ const { level: soundLevel } = await import('./js/sound.js');     // the mixer: e
 addEventListener('pointerdown', startAudio); addEventListener('keydown', startAudio);
 
 /* ---------- ride ---------- */
-const MASS = 80, LANE = (COURSE_INFO.drive === 'right' ? 1 : -1) * 1.75, clock = new THREE.Clock();     // keep left in the UK, right in Germany
+const MASS = 83 + 9, LANE = (COURSE_INFO.drive === 'right' ? 1 : -1) * 1.75, clock = new THREE.Clock();     // keep left in the UK, right in Germany
 const pose = mkPose(), ahead = mkPose(), probe = mkPose(), look = new V3(), sunNdc = new V3(), fwd = new V3();
 let lean = 0, phase = 0, grade = 0, huT = 0, first = true;
 // scenery mode's weather, in order, and how many seconds each one stays
@@ -2313,10 +2313,13 @@ function tick() {
   // power -> speed: gravity, rolling resistance and air drag
   st.power += (st.target - st.power) * Math.min(1, dt * 3);
   at(st.s, pose);
-  // Descents count half, and above 54 km/h the rider feathers the brakes, so speed does not run away downhill.
-  const v = st.v, slope = pose.t.y > 0 ? pose.t.y : pose.t.y * 0.5, brake = v > 15 ? MASS * 0.5 * (v - 15) : 0;
-  const force = st.power / Math.max(v, 2) - MASS * 9.81 * (slope + 0.004) - 0.5 * 1.2 * 0.32 * v * v - brake;
-  st.v = Math.max(0.5, v + force / MASS * dt);
+  // The gradient as you feel it on the trainer (Hills %), up and down alike; rider and bike 92 kg (as in ergoFACE),
+  // rolling resistance 0.004, CdA 0.32 m² on the hoods, air 1.204 kg/m³, 97 % through the drivetrain.
+  // Above 72 km/h the rider feathers the brakes, so speed does not run away on a long descent.
+  const v = st.v, slope = pose.t.y * HILLS, brake = v > 20 ? MASS * 0.5 * (v - 20) : 0;
+  const force = st.power * 0.97 / Math.max(v, 1) - MASS * 9.81 * (slope + 0.004) - 0.5 * 1.2041 * 0.32 * v * v - brake;
+  st.v = Math.max(0, v + force / MASS * dt);
+  if (st.v < 0.3 && st.power < 5) st.v = 0;               // stopped and not pedalling: a foot down, no rolling away
   if (SCENERY !== null) {
     st.v = v + (5 - v) * Math.min(1, dt);                 // a steady 18 km/h, whatever the gradient
     scene_t += dt;

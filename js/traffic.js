@@ -277,10 +277,10 @@ export function init(ctx) {
         const gap = c.dir > 0 ? fwd(c.s, o.s) : fwd(o.s, c.s);
         if (gap < 40) want = Math.min(want, o.v + (gap - 25) * 0.3);
       }
-      if (c.dir < 0) {                                     // oncoming: slow right down for a car overtaking in your lane
-        for (const o of cars) if (o.passing && o.dir > 0) { const d = fwd(o.s, c.s); if (d < 150) want = Math.min(want, 3 + d * 0.05); }
-      }
       let close = false;
+      if (c.dir < 0) {                                     // oncoming: slow right down for a car overtaking in your lane
+        for (const o of cars) if (o.passing && o.dir > 0) { const d = fwd(o.s, c.s); if (d < 150) { want = Math.min(want, 3 + d * 0.05); close = true; } }
+      }
       if (c.dir > 0) {                                     // coming up behind the rider
         const gap = fwd(c.s, me.s), past = fwd(me.s, c.s);
         if (past < 30) want = Math.max(want, me.v + 3);                 // just ahead of a fast rider (downhill): keep pulling away
@@ -296,13 +296,18 @@ export function init(ctx) {
           let bendOK = true;
           for (let d = 0; d < 160 && bendOK; d += 10) if (bend[idx(c.s + d)] < 15) bendOK = false;
           if (!c.passing && gap < 70 && room >= 3 && bendOK && free > need) c.passing = true;
-          if (c.passing && gap > 8 && free < need * 0.6) c.passing = false;   // something is coming after all, and it is not alongside yet: drop back
-          if (!c.passing) { want = Math.min(want, me.v + Math.max(0, gap - 25) * 0.3); close = gap < 40; }   // otherwise stay well back, about 25 m
+          // something is coming after all: brake hard and drop back in behind the rider, as long as it can still stop
+          // there (9 m/s², 6 m to spare); once alongside it carries on past, and the oncoming car brakes for it
+          const closing = Math.max(0, c.v - me.v);
+          if (c.passing && gap - 6 > closing * closing / 18 && free < need * 0.6) c.passing = false;
+          if (!c.passing) { want = Math.min(want, me.v + Math.max(0, gap - 25) * 0.3); close = gap < 40 || closing > 2; }   // otherwise stay well back, about 25 m
         }
       }
       want = Math.max(0, want);
       c.v += Math.max((close ? -9 : -4) * dt, Math.min(2 * dt, want - c.v));   // close behind the rider it may brake hard
       c.s = ((c.s + c.dir * c.v * dt) % LEN + LEN) % LEN;
+      // never into the rider from behind: a car still in (or drifting back to) the rider's side stays 9 m back
+      if (c.dir > 0 && !c.passing && Math.abs(c.lat - LANE) < 2.2 && fwd(c.s, me.s) < 9) { c.s = ((me.s - 9) % LEN + LEN) % LEN; c.v = Math.min(c.v, me.v); }
       // the lane: your side for cars going your way, the other side for oncoming ones and for overtaking
       const lane = c.dir > 0 && !c.passing ? LANE : c.passing ? -LANE - Math.sign(LANE) * 0.4 : -LANE;   // overtaking: a little beyond the middle of the other lane, for room
       // a critically damped spring: the car eases out, drifts across and eases in again, a smooth S without a kink at either end
