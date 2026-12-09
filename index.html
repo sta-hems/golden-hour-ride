@@ -84,7 +84,7 @@
   <span>↑ ↓ keys</span>
   <button id="skip" title="Jump 250 m up the road (→ key; ← goes back)">Skip 250 m ›</button>
   <button id="sound" title="Sound mixer: wind and tyres, rain, traffic and radio">Sound</button>
-  <button id="voice" title="Say: rain, mist, overcast, sunny, skip, back, hide or show. For a smart trainer: easier or gear down, harder or gear up, flat, full">Voice: off</button>
+  <button id="voice" title="Say: rain, mist, overcast, sunny, skip, back, hide or show. For a smart trainer: easier, harder, flat, full; gear up or gear down shift the Daum through ergoFACE">Voice: off</button>
   <select id="course" title="Choose a course: the invented valley or a real road built from survey data" aria-label="Course"></select>
   <button id="plan" title="Plan your own route: from one place, by others, and back. Germany only">Routes</button>
   <button id="season" title="Season: spring blossom, summer, autumn colours, or winter snow. Point at it to choose; a click goes to the next">Season: Summer</button>
@@ -1860,7 +1860,7 @@ $('skip').addEventListener('click', () => skip(250));
    Service (FTMS), the game takes control of it and sends the road gradient, so climbs feel harder on the bike.
    Without FTMS, or if the trainer refuses control, it stays power only. */
 const FTMS = 0x1826, FTMS_POINT = 0x2AD9;          // service, and its Fitness Machine Control Point
-const OP_CONTROL = 0x00, OP_SIM = 0x11, OP_REPLY = 0x80, OP_OK = 0x01;
+const OP_CONTROL = 0x00, OP_SIM = 0x11, OP_REPLY = 0x80, OP_OK = 0x01, OP_HELD = 0x05;
 const bike = { dev: null, known: null, point: null, busy: false, sent: 0, at: 0, fails: 0, timer: 0, tries: 0 };
 // How much of the road's gradient the trainer is asked to feel. Half by default, like most indoor games,
 // so a 10 % climb pedals like 5 %; descents count half again. ?hills=100 gives the full gradient, ?hills=0 none.
@@ -1893,7 +1893,10 @@ const ftmsAsk = (point, bytes) => new Promise((ok, no) => {
   const reply = e => {
     const d = e.target.value;
     if (d.byteLength < 3 || d.getUint8(0) !== OP_REPLY || d.getUint8(1) !== bytes[0]) return;
-    end(); d.getUint8(2) === OP_OK ? ok() : no(new Error('trainer refused'));
+    // "control not permitted" to a request for control means it is held already: ergoFACE keeps it from an earlier
+    // connection (a reload of this page) until it restarts, and takes the gradient all the same
+    const r = d.getUint8(2);
+    end(); r === OP_OK || (bytes[0] === OP_CONTROL && r === OP_HELD) ? ok() : no(new Error('trainer refused'));
   };
   const t = setTimeout(() => { end(); no(new Error('no reply from trainer')); }, 3000);
   point.addEventListener('characteristicvaluechanged', reply);
@@ -2251,7 +2254,7 @@ const frameHooks = [];
     lit: () => uWinLit.value,                          // how dark it is: 0.3 by day to 1 under the stars
     audio: () => (audio ? audio.ac : null),
     addVoice: (pattern, label, action) => EXT_WORDS.push([pattern, label, action]) };
-  for (const name of ['radio', 'news', 'traffic', 'minimap', 'towns', 'bikelight']) {
+  for (const name of ['radio', 'news', 'traffic', 'minimap', 'towns', 'bikelight', 'gears']) {
     try { const f = await (await import(`./js/${name}.js`)).init(ctx); if (typeof f === 'function') frameHooks.push(f); }
     catch (err) { console.warn(`add-on ${name}:`, err); }
   }
