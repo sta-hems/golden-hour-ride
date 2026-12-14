@@ -2,7 +2,7 @@
 // (hatchback, saloon, estate) built from rounded side profiles, in a handful of paint colours, unless real models are given.
 // The Traffic button turns them off and on (remembered).
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, deinterleaveGeometry } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { level } from './sound.js';
 
@@ -43,7 +43,31 @@ function fit(scene, c) {
   scene.position.set(-mid.x, -box.min.y, -mid.z);                       // centred, wheels on the ground
   scene.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
   holder.add(scene);
+  merge(holder);
   return holder;
+}
+// A model comes in many small parts, and each part costs the graphics a separate draw. The cars never move a part
+// on its own, so the parts that share a material are joined into one: about 8 draws a car instead of 30.
+function merge(holder) {
+  holder.updateMatrixWorld(true);
+  const sets = new Map();
+  holder.traverse(m => {
+    if (!m.isMesh || m.isSkinnedMesh || Array.isArray(m.material) || m.geometry.morphAttributes.position || m.matrixWorld.determinant() <= 0) return;
+    const g = m.geometry, key = m.material.uuid + '|' + !!g.index + '|' + Object.entries(g.attributes).map(([n, a]) => n + a.itemSize + a.normalized).sort().join();
+    if (!sets.has(key)) sets.set(key, []);
+    sets.get(key).push(m);
+  });
+  for (const parts of sets.values()) {
+    if (parts.length < 2) continue;
+    const geos = parts.map(m => { let g = m.geometry.clone(); if (Object.values(g.attributes).some(a => a.isInterleavedBufferAttribute)) g = deinterleaveGeometry(g) || g; g.clearGroups(); return g.applyMatrix4(m.matrixWorld); });
+    let joined = null;
+    try { joined = mergeGeometries(geos); } catch {}
+    if (!joined) continue;                                   // parts that will not join stay as they are
+    const one = new THREE.Mesh(joined, parts[0].material);
+    one.castShadow = one.receiveShadow = true; one.name = parts[0].name;
+    for (const m of parts) m.removeFromParent();
+    holder.add(one);
+  }
 }
 
 // the sound of a passing electric car: the soft two-note hum their pedestrian-warning speakers make,

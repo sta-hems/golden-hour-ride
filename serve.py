@@ -3,6 +3,7 @@ services a web page can't read directly (hessenschau.de's news feed, BBC News, a
 
     python3 serve.py            then open http://localhost:8791/
     python3 serve.py 9000       on another port
+    python3 serve.py 8791 0.0.0.0   for the whole local network too (on the Pi beside ergoFACE, for an iPad)
 
 Only the hosts listed in ALLOWED can be reached through /proxy?url=..., and only over https.
 """
@@ -11,6 +12,7 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
+HOST = sys.argv[2] if len(sys.argv) > 2 else 'localhost'     # only this machine, unless asked
 ALLOWED = {'www.hessenschau.de', 'www.tagesschau.de', 'feeds.bbci.co.uk', 'overpass-api.de', 'overpass.private.coffee', 'ovp.dresel.systems', 'maps.vk.com', 'maps.mail.ru',
            'api.hoehendaten.de', 'nominatim.openstreetmap.org', 'routing.openstreetmap.de'}
 
@@ -50,5 +52,5 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == '__main__':
-    print(f'Golden Hour Ride on http://localhost:{PORT}/  (Ctrl+C to stop)')
-    ThreadingHTTPServer(('localhost', PORT), Handler).serve_forever()
+    print(f'Golden Hour Ride on http://{"localhost" if HOST == "localhost" else HOST}:{PORT}/  (Ctrl+C to stop)')
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

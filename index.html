@@ -106,6 +106,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -149,13 +150,29 @@ const imgTex = (img, srgb) => {
 };
 
 /* ---------- renderer ---------- */
+// Lighter drawing for tablets (an iPad gives 10-15 frames a second otherwise): one pixel per CSS pixel instead of two,
+// no multisampling, a smaller and harder-edged sun shadow, bloom at half size, and less grass (its see-through edges
+// are what a tablet's graphics find hardest: the meadow alone was half of every picture).
+// On by itself on an iPad; ?lite=1 or ?lite=0 sets it (kept in this browser).
+const LITE = (() => {
+  const q = new URLSearchParams(location.search).get('lite');
+  if (q === '0' || q === '1') { try { localStorage.setItem('golden-hour-ride-lite', q); } catch {} return q === '1'; }
+  const k = (() => { try { return localStorage.getItem('golden-hour-ride-lite'); } catch { return null; } })();
+  if (k === '0' || k === '1') return k === '1';
+  return /iPad|iPhone|Android/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));   // iPadOS calls itself a Mac
+})();
+// for finding what holds a slow device back: ?res=0.5 draws fewer pixels still, ?shadows=0 leaves out the sun's shadows
+const BENCH = {};                                  // parts the ?bench=1 run switches off one at a time
+const QS = new URLSearchParams(location.search), RES = +QS.get('res') > 0 ? Math.min(2, +QS.get('res')) : null, SHADOWS = QS.get('shadows') !== '0';
+const PR = RES ?? (LITE ? 1 : Math.min(devicePixelRatio, 2));
 const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: false, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(PR);
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.33;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.enabled = SHADOWS;
+renderer.shadowMap.autoUpdate = !LITE;     // a tablet draws the sun's shadows every other frame only (see tick)
+renderer.shadowMap.type = LITE ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
 $('c').addEventListener('webglcontextlost', e => {
   e.preventDefault(); console.warn('ride: graphics context lost');
@@ -211,7 +228,7 @@ scene.fog = new THREE.FogExp2(hazeCol, 0.0007);
 
 const sun = new THREE.DirectionalLight(0xffb070, 10);
 sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.mapSize.setScalar(LITE ? 2048 : 4096);
 Object.assign(sun.shadow.camera, { left: -110, right: 110, top: 110, bottom: -110, near: 1, far: 700 });
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.6;
@@ -756,6 +773,7 @@ const chunks = [];
   const PER = 40, COUNT = 7000, m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new V3(0, 1, 0), sc = new V3(), ps = new V3(), col = new THREE.Color();
   const build = c0 => {
     const mesh = new THREE.InstancedMesh(tuftGeo, grassMat, COUNT);
+    if (LITE) mesh.count = COUNT / 2;                // a tablet: every other tuft (they are placed at random, so evenly thinner)
     for (let k = 0; k < COUNT; k++) {
       const i = c0 + Math.floor(rnd() * PER), side = rnd() < 0.5 ? -1 : 1, d = 3.55 + Math.pow(rnd(), 1.6) * 12.5, j = (rnd() - 0.5) * 1.5;
       const x = P[i].x + R[i].x * side * d + T[i].x * j, z = P[i].z + R[i].z * side * d + T[i].z * j;
@@ -768,7 +786,7 @@ const chunks = [];
       mesh.setMatrixAt(k, m4.compose(ps, q, sc));
       mesh.setColorAt(k, col.setHSL(0.19 + rnd() * 0.07, 0.25 + rnd() * 0.25, 0.5 + rnd() * 0.25));
     }
-    mesh.frustumCulled = false; mesh.receiveShadow = true; scene.add(mesh);
+    mesh.computeBoundingSphere(); mesh.boundingSphere.radius += 2; mesh.receiveShadow = true; scene.add(mesh);   // left out when not in view
     return mesh;
   };
   if (!XMAS) for (let c0 = 0; c0 + PER <= N; c0 += PER) chunks.push({ c: P[c0 + PER / 2], mesh: null, build: () => build(c0) });
@@ -856,7 +874,7 @@ if (real && COURSE_INFO.vintage) {
     }
   }
   const field = new THREE.DataTexture(data, TW, TW, THREE.RGBAFormat, THREE.FloatType); field.needsUpdate = true;
-  const S = 260, COUNT = 260000, inst = new Float32Array(COUNT * 4), tall = new Float32Array(COUNT), tint = new Float32Array(COUNT * 3), col = new THREE.Color();
+  const S = LITE ? 150 : 260, COUNT = 260000, inst = new Float32Array(COUNT * 4), tall = new Float32Array(COUNT), tint = new Float32Array(COUNT * 3), col = new THREE.Color();
   for (let i = 0; i < COUNT; i++) {
     inst.set([rnd() * S, rnd() * S, rnd() * 6.283, 0.6 + rnd() * 0.6], i * 4);
     tall[i] = 0.3 + rnd() * 0.6;
@@ -868,7 +886,7 @@ if (real && COURSE_INFO.vintage) {
   geo.setAttribute('aInst', new THREE.InstancedBufferAttribute(inst, 4));
   geo.setAttribute('aTall', new THREE.InstancedBufferAttribute(tall, 1));
   geo.setAttribute('color', new THREE.InstancedBufferAttribute(tint, 3));
-  geo.instanceCount = COUNT;
+  geo.instanceCount = LITE ? 55000 : COUNT;           // a tablet: a smaller field (grass to about 60 m), sparser
   const mat = new THREE.MeshStandardMaterial({ map: grassMat.map, alphaTest: 0.45, roughness: 1, vertexColors: true });
   mat.onBeforeCompile = s => {
     Object.assign(s.uniforms, { uTime, uField: { value: field }, uMeadowC: uMeadow, uGrassTint, uSnowCover });
@@ -898,7 +916,7 @@ if (real && COURSE_INFO.vintage) {
       vec3 transformed = vec3(wxz.x, fl.x - 0.03, wxz.y) + loc * keep;`);
   };
   const meadow = new THREE.Mesh(geo, mat);
-  meadow.frustumCulled = false; meadow.receiveShadow = true; meadow.visible = !XMAS; scene.add(meadow);
+  meadow.frustumCulled = false; meadow.receiveShadow = true; meadow.visible = !XMAS; scene.add(meadow); BENCH.meadow = mat;
 }
 
 /* ---------- Christmas: chalets with lit windows, snow on the roof and smoke from the chimney ---------- */
@@ -981,7 +999,7 @@ if (XMAS) {
   smokeAt.forEach((p, k) => { for (let i = 0; i < PUFFS; i++) { sp.set(p, (k * PUFFS + i) * 3); ph[k * PUFFS + i] = rnd(); } });
   const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.BufferAttribute(sp, 3)); sg.setAttribute('aPh', new THREE.BufferAttribute(ph, 1));
   const smoke = new THREE.Points(sg, new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, uniforms: { uTime, uPx: { value: innerHeight * Math.min(devicePixelRatio, 2) / (2 * Math.tan(0.6)) }, uCol: { value: new V3(0.5, 0.52, 0.6) } },
+    transparent: true, depthWrite: false, uniforms: { uTime, uPx: { value: innerHeight * PR / (2 * Math.tan(0.6)) }, uCol: { value: new V3(0.5, 0.52, 0.6) } },
     vertexShader: `uniform float uTime, uPx; attribute float aPh; varying float vA;
       void main(){
         float age = fract(uTime * 0.07 + aPh);
@@ -1108,8 +1126,11 @@ if (XMAS) {
     if (!real && y > 240) continue;
     spots.push([x, y, z]);
   }
+  const TILE = 400, tileOf = ([x, , z]) => Math.floor(x / TILE) * 4096 + Math.floor(z / TILE);
+  spots.sort((a, b) => tileOf(a) - tileOf(b));       // trees of one tile side by side, so each tile can be drawn on its own
   const fol = new THREE.InstancedMesh(folGeo, folMat, spots.length);
   const trunk = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x33251a, roughness: 1 }), spots.length);
+  BENCH.trees = [fol, trunk];
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new V3(0, 1, 0), sc = new V3(), ps = new V3(), col = new THREE.Color();
   spots.forEach(([x, y, z], i) => {
     const s = 0.9 + rnd() * 0.9;
@@ -1128,8 +1149,23 @@ if (XMAS) {
     }
     fol.setColorAt(i, col.setRGB(0.7 + rnd() * 0.3, 0.75 + rnd() * 0.25, 0.6 + rnd() * 0.3));
   });
-  for (const m of [fol, trunk]) { m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; scene.add(m); }
-  if (fol.instanceColor) Object.assign(seasonal, { fol, folMat, folBase: fol.instanceColor.array.slice(), pines: !real });   // (a course may have no trees at all)
+  // Drawn in tiles of 400 m: the graphics then leave out every tile outside the view, and draw the sun's shadows
+  // (220 m round the rider) from only the few tiles near by, instead of all the trees on the map each time.
+  // fol and trunk keep every tree, for the seasons to colour; the tiles are what is drawn.
+  const tiles = [];
+  for (let i0 = 0; i0 < spots.length;) {
+    let i1 = i0 + 1; while (i1 < spots.length && tileOf(spots[i1]) === tileOf(spots[i0])) i1++;
+    for (const src of [fol, trunk]) {
+      const m = new THREE.InstancedMesh(src.geometry, src.material, i1 - i0);
+      m.instanceMatrix.array.set(src.instanceMatrix.array.subarray(i0 * 16, i1 * 16));
+      if (src === fol && fol.instanceColor) m.instanceColor = new THREE.InstancedBufferAttribute(fol.instanceColor.array.slice(i0 * 3, i1 * 3), 3);
+      m.computeBoundingSphere(); m.boundingSphere.radius += 6;          // (the leaves sway a little)
+      m.castShadow = true; m.receiveShadow = true; scene.add(m);
+      if (src === fol) tiles.push({ m, i0 });
+    }
+    i0 = i1;
+  }
+  if (fol.instanceColor) Object.assign(seasonal, { fol, tiles, folMat, folBase: fol.instanceColor.array.slice(), pines: !real });   // (a course may have no trees at all)
 }
 
 if (xl.p.length) {         // every Christmas light is one glowing point; bright enough to bloom
@@ -1138,7 +1174,7 @@ if (xl.p.length) {         // every Christmas light is one glowing point; bright
   g.setAttribute('position', new THREE.Float32BufferAttribute(xl.p, 3)); g.setAttribute('aCol', new THREE.Float32BufferAttribute(xl.c, 3)); g.setAttribute('aPh', new THREE.BufferAttribute(ph, 1));
   const lights = new THREE.Points(g, new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uTime, uPx: { value: innerHeight * Math.min(devicePixelRatio, 2) / (2 * Math.tan(0.6)) } },
+    uniforms: { uTime, uPx: { value: innerHeight * PR / (2 * Math.tan(0.6)) } },
     vertexShader: `uniform float uTime, uPx; attribute vec3 aCol; attribute float aPh; varying vec3 vCol;
       void main(){
         vec4 mv = viewMatrix * vec4(position, 1.); gl_Position = projectionMatrix * mv;
@@ -1516,7 +1552,7 @@ const uLid = { value: 0 }, uCloudLit = { value: new V3() }, uCloudDark = { value
 }
 
 /* ---------- smoke from the quarry workings on the scarp (real courses) ---------- */
-const uPx = { value: innerHeight * Math.min(devicePixelRatio, 2) / (2 * Math.tan(0.6)) };      // metres to pixels at 1 m
+const uPx = { value: innerHeight * PR / (2 * Math.tan(0.6)) };      // metres to pixels at 1 m
 if (real && real.quarry) {
   const [qx, qz] = real.quarry, cands = [], src = [];
   for (let n = 0; n < 400; n++) {
@@ -1740,30 +1776,47 @@ function drawHeadUnit(kmh, w) {
 }
 
 /* ---------- lens ---------- */
-const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 }));
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: LITE ? 0 : 4 }));
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.6, 3.5);
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight).multiplyScalar(LITE ? 0.5 : 1), 0.22, 0.6, 3.5);
 composer.addPass(bloom);
-const rays = new ShaderPass({      // light shafts: smear the bright sky outward from the sun
-  uniforms: { tDiffuse: { value: null }, uSunUv: { value: new THREE.Vector2(0.5, 0.5) }, uAmt: { value: 0 }, uThr: { value: hazeLum * 2.0 } },
-  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-  fragmentShader: `
-    uniform sampler2D tDiffuse; uniform vec2 uSunUv; uniform float uAmt, uThr; varying vec2 vUv;
-    void main(){
-      vec3 base = texture2D(tDiffuse, vUv).rgb;
-      vec2 d = uSunUv - vUv;
-      float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
-      vec3 acc = vec3(0.); float w = 1., tot = 0.;
-      for (int i = 0; i < 36; i++) {
-        vec2 uv = vUv + d * ((float(i) + j) / 36.) * 0.92;
-        float inb = step(0., uv.x) * step(uv.x, 1.) * step(0., uv.y) * step(uv.y, 1.);
-        vec3 c = texture2D(tDiffuse, uv).rgb;
-        acc += c * smoothstep(uThr, uThr * 2.5, dot(c, vec3(0.3, 0.6, 0.1))) * w * inb;
-        tot += w; w *= 0.965;
-      }
-      gl_FragColor = vec4(base + acc / tot * uAmt, 1.);
-    }`
-});
+// Light shafts: smear the bright sky outward from the sun. They are soft, so they are worked out on a smaller
+// picture on a tablet (a third the size) and added to the full one; and not at all while none show.
+class RaysPass extends Pass {
+  constructor(scale) {
+    super();
+    this.scale = scale;
+    this.rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+    const vertexShader = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }';
+    this.uniforms = { tDiffuse: { value: null }, uSunUv: { value: new THREE.Vector2(0.5, 0.5) }, uAmt: { value: 0 }, uThr: { value: hazeLum * 2.0 } };
+    this.shafts = new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader, depthTest: false, depthWrite: false, fragmentShader: `
+      uniform sampler2D tDiffuse; uniform vec2 uSunUv; uniform float uThr; varying vec2 vUv;
+      void main(){
+        vec2 d = uSunUv - vUv;
+        float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+        vec3 acc = vec3(0.); float w = 1., tot = 0.;
+        for (int i = 0; i < 36; i++) {
+          vec2 uv = vUv + d * ((float(i) + j) / 36.) * 0.92;
+          float inb = step(0., uv.x) * step(uv.x, 1.) * step(0., uv.y) * step(uv.y, 1.);
+          vec3 c = texture2D(tDiffuse, uv).rgb;
+          acc += c * smoothstep(uThr, uThr * 2.5, dot(c, vec3(0.3, 0.6, 0.1))) * w * inb;
+          tot += w; w *= 0.965;
+        }
+        gl_FragColor = vec4(acc / tot, 1.);
+      }` });
+    this.add = new THREE.ShaderMaterial({ uniforms: { tBase: { value: null }, tShafts: { value: this.rt.texture }, uAmt: this.uniforms.uAmt }, vertexShader, depthTest: false, depthWrite: false,
+      fragmentShader: 'uniform sampler2D tBase, tShafts; uniform float uAmt; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(tBase, vUv).rgb + texture2D(tShafts, vUv).rgb * uAmt, 1.); }' });
+    this.quad = new FullScreenQuad();
+  }
+  setSize(w, h) { this.rt.setSize(Math.max(1, Math.round(w * this.scale)), Math.max(1, Math.round(h * this.scale))); }
+  render(renderer, writeBuffer, readBuffer) {
+    this.uniforms.tDiffuse.value = readBuffer.texture;
+    renderer.setRenderTarget(this.rt); this.quad.material = this.shafts; this.quad.render(renderer);
+    this.add.uniforms.tBase.value = readBuffer.texture;
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer); this.quad.material = this.add; this.quad.render(renderer);
+  }
+}
+const rays = new RaysPass(LITE ? 1 / 3 : 1);      // full size on a computer: the shafts through the trees stay crisp
 composer.addPass(rays);
 composer.addPass(new OutputPass());
 const lens = new ShaderPass({
@@ -1820,8 +1873,9 @@ composer.addPass(lens);
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+  if (LITE) bloom.setSize(innerWidth / 2, innerHeight / 2);
   lens.uniforms.uAspect.value = innerWidth / innerHeight;
-  uPx.value = innerHeight * Math.min(devicePixelRatio, 2) / (2 * Math.tan(0.6));
+  uPx.value = innerHeight * PR / (2 * Math.tan(0.6));
 });
 
 /* ---------- input: keys, slider, smart trainer ---------- */
@@ -1879,8 +1933,17 @@ const setHills = pct => {
 };
 const TRAINER_KEY = 'golden-hour-ride-trainer';     // the last trainer used: { id, name }, kept in this browser
 const lastTrainer = () => { try { return JSON.parse(localStorage.getItem(TRAINER_KEY)) || null; } catch { return null; } };
+// the trainer through ergoFACE's web connection (WLAN), where the browser has no Web Bluetooth (Safari on an iPad);
+// ?trainer=wlan uses it in Chrome too. js/gears.js opens the connection and hands it over (st.ergoface).
+const wifi = { socket: null, on: false, ok: null, at: 0, sent: null, timer: 0, data: 0, seq: 0, seen: 0, want: !navigator.bluetooth || new URLSearchParams(location.search).get('trainer') === 'wlan' };
 const btLabel = () => {
   const last = lastTrainer();
+  if (wifi.want) {
+    $('bt').textContent = !wifi.on ? (wifi.socket ? 'Connect trainer (WLAN)' : 'Trainer: needs ergoFACE')
+      : !wifi.socket.connected ? 'Trainer: reconnecting…'
+      : wifi.ok === false ? 'Trainer: power only (another app has it)' : wifi.ok ? 'Trainer: power and gradient' : 'Trainer: power only';
+    return;
+  }
   $('bt').textContent = bike.dev ? (bike.point ? 'Trainer: power and gradient' : 'Trainer: power only')
     : bike.known || (last && navigator.bluetooth && navigator.bluetooth.getDevices) ? 'Reconnect trainer' : 'Connect trainer';
 };
@@ -2018,7 +2081,40 @@ async function knownTrainers() {
   return list;
 }
 
+/* The same over WLAN: power and cadence from ergoFACE's events, the gradient back to it as 'simulation'
+   ({ grade %, crr, cw kg/m, windspeed m/s }, as FTMS has them). ergoFACE answers { ok: false, reason: 'ble' } while a
+   Bluetooth app has the trainer: that app comes first, and this ride stays on power only. */
+st.ergoface = socket => {
+  wifi.socket = socket;
+  socket.on('power', w => { if (!wifi.on) return; wifi.data = performance.now(); st.trainer = true; setTarget(+w || 0); });
+  socket.on('rpm', r => { if (!wifi.on) return; cad.ftms = true; setCadence(+r || 0); });
+  socket.on('connect', () => { wifi.sent = null; btLabel(); });
+  socket.on('disconnect', () => { st.trainer = false; btLabel(); });
+  btLabel();
+  if (wifi.want && resume && resume.trainer) wifiOn(true);
+};
+function wifiSendGrade() {
+  const now = performance.now(), g = Math.max(-20, Math.min(20, grade)) * HILLS, wait = now - wifi.at;
+  if (!wifi.on || !wifi.socket.connected || wait < 250 || (wait < 1000 && wifi.sent !== null && Math.abs(g - wifi.sent) <= 0.5)) return;
+  wifi.at = now; wifi.sent = g;
+  if (now - wifi.data > 4000) st.trainer = false;          // no power from the bike for a while (asleep, link down)
+  const n = ++wifi.seq;
+  wifi.socket.timeout(2000).emit('simulation', { grade: Math.round(g * 100) / 100, crr: 0.004, cw: 0.19, windspeed: 0 }, (err, res) => {
+    if (n < wifi.seen || !wifi.on) return;                   // an older answer (or a timeout) coming in after a newer one
+    wifi.seen = n;
+    const ok = err ? null : !!(res && res.ok);               // no answer: an ergoFACE that does not take the gradient this way yet
+    if (ok !== wifi.ok) { wifi.ok = ok; btLabel(); }
+  });
+}
+function wifiOn(on) {
+  wifi.on = on; wifi.ok = null; wifi.sent = null; clearInterval(wifi.timer);
+  if (on) { Object.assign(cad, { rpm: null, revs: null, ftms: true }); wifi.data = performance.now(); wifi.timer = setInterval(wifiSendGrade, 250); }
+  else { st.trainer = false; try { wifi.socket.emit('simulationStop'); } catch {} }
+  btLabel();
+}
+
 $('bt').addEventListener('click', async () => {
+  if (wifi.want) { if (wifi.socket) wifiOn(!wifi.on); else $('bt').textContent = 'Trainer: needs ergoFACE'; return; }
   if (!navigator.bluetooth) { $('bt').textContent = 'Needs Chrome or Edge'; return; }
   if (bike.busyJoin) return;
   bike.busyJoin = true; bike.tries = 99;                    // a click takes over from any automatic retry
@@ -2040,7 +2136,7 @@ $('bt').addEventListener('click', async () => {
 });
 btLabel();
 setHills(HILLS * 100);
-if (resume && resume.trainer) setTimeout(() => $('bt').click(), 300);     // rejoin the trainer you had (works for one the browser already knows)
+if (resume && resume.trainer && !wifi.want) setTimeout(() => $('bt').click(), 300);     // rejoin the trainer you had (works for one the browser already knows)
 
 /* ---------- ride log: distance ridden, kept in this browser (localStorage) ---------- */
 const geoLib = await import('./js/geo.js');
@@ -2234,7 +2330,7 @@ function setSeason(name) {
       else if (S.blossom && h < S.blossom) a.set(h < S.blossom / 2 ? [1.6, 1.25, 1.35] : [1.6, 1.55, 1.5], i * 3);   // pink and white blossom
       else a.set([base[i * 3], base[i * 3 + 1] * (S.blossom ? 1.05 : 1), base[i * 3 + 2]], i * 3);
     }
-    seasonal.fol.instanceColor.needsUpdate = true;
+    for (const { m, i0 } of seasonal.tiles) { m.instanceColor.array.set(a.subarray(i0 * 3, i0 * 3 + m.count * 3)); m.instanceColor.needsUpdate = true; }
   }
   season = name in SEASONS ? name : 'summer';
   $('season').textContent = 'Season: ' + SEASONS[season].label;
@@ -2305,7 +2401,74 @@ if (COURSE_INFO.mine && (COURSE_INFO.quality === 'quick' || (mapOnly && Date.now
   w.postMessage({ id: COURSE });
 }
 
+/* frames a second, for judging a slow device: ?fps=1 shows it (kept in this browser, ?fps=0 hides it), as does the F key.
+   It reads: frames a second · milliseconds a frame · the scripts' share of it · draw calls · triangles · pixels drawn. */
+const perf = { on: (() => { const q = new URLSearchParams(location.search).get('fps'); try { if (q === '0' || q === '1') localStorage.setItem('golden-hour-ride-fps', q); return localStorage.getItem('golden-hour-ride-fps') === '1'; } catch { return q === '1'; } })(),
+  el: null, n: 0, t0: performance.now(), js: 0, calls: 0, tris: 0 };
+renderer.info.autoReset = false;                    // count every pass of a frame (the composer renders several)
+const perfShow = on => {
+  perf.on = on; try { localStorage.setItem('golden-hour-ride-fps', on ? '1' : '0'); } catch {}
+  if (on && !perf.el) { perf.el = document.createElement('div'); perf.el.id = 'fps'; perf.el.style.cssText = 'position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:6;font:12px/1.4 ui-monospace,Menlo,monospace;color:#fff;background:rgba(0,0,0,.55);padding:3px 10px;border-radius:6px;pointer-events:none;white-space:nowrap'; document.body.append(perf.el); }
+  if (perf.el) perf.el.hidden = !on;
+};
+perfShow(perf.on);
+addEventListener('keydown', e => { if ((e.key === 'f' || e.key === 'F') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) perfShow(!perf.on); });
+st.perf = perf; st.renderer = renderer; st.rays = rays;   // for checking
+
+// How sharp the picture is drawn. ?res=auto lets it follow how fast the pictures come: below 30 a second it draws a
+// little coarser (down to 60 % of the screen's own size), with time to spare it goes back up. Off unless asked for:
+// on the iPad the coarser picture looked worse than the few frames it saved.
+const setRes = pr => {
+  renderer.setPixelRatio(pr); composer.setPixelRatio(pr);
+  if (LITE) bloom.setSize(innerWidth * pr / 2, innerHeight * pr / 2);
+};
+const dyn = { on: QS.get('res') === 'auto' && QS.get('bench') !== '1', pr: PR, n: 0, t0: performance.now() };
+const dynTick = () => {
+  dyn.n++;
+  const span = performance.now() - dyn.t0;
+  if (span < 2500) return;
+  const fps = dyn.n * 1000 / span; let pr = dyn.pr;
+  if (fps < 29) pr = Math.max(0.6, pr - 0.1); else if (fps > 45) pr = Math.min(PR, pr + 0.1);
+  if (Math.abs(pr - dyn.pr) > 0.01) { dyn.pr = pr; setRes(pr); }
+  dyn.n = 0; dyn.t0 = performance.now();
+};
+addEventListener('resize', () => { if (dyn.pr !== PR) setRes(dyn.pr); });
+st.dyn = dyn;
+
+/* ?bench=1: once the course is built, switch one thing off at a time for a few seconds each and show how fast
+   the picture comes in every case, so a slow device tells us at one go what holds it back. */
+if (QS.get('bench') === '1') setTimeout(async () => {
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:50%;top:40px;transform:translateX(-50%);z-index:7;font:13px/1.5 ui-monospace,Menlo,monospace;color:#fff;background:rgba(0,0,0,.75);padding:10px 14px;border-radius:8px;white-space:pre';
+  document.body.append(box);
+  const trees = BENCH.trees || [], setMats = (list, on) => list.forEach(m => { if (m) m.visible = on; });
+  const treeMats = trees.map(t => t.material);
+  const halfRes = on => setRes(on ? PR / 2 : PR);
+  const stages = [
+    ['alles an', () => {}, () => {}],
+    ['ohne Schatten', () => { sun.castShadow = false; }, () => { sun.castShadow = true; }],
+    ['ohne Wiese', () => setMats([BENCH.meadow], false), () => setMats([BENCH.meadow], true)],
+    ['ohne Gras am Rand', () => setMats([grassMat], false), () => setMats([grassMat], true)],
+    ['ohne Bäume', () => setMats(treeMats, false), () => setMats(treeMats, true)],
+    ['ohne Nachbearbeitung', () => { BENCH.plain = true; }, () => { BENCH.plain = false; }],
+    ['halbe Auflösung', () => halfRes(true), () => halfRes(false)],
+    ['alles davon aus', () => { sun.castShadow = false; setMats([BENCH.meadow, grassMat, ...treeMats], false); BENCH.plain = true; halfRes(true); },
+                        () => { sun.castShadow = true; setMats([BENCH.meadow, grassMat, ...treeMats], true); BENCH.plain = false; halfRes(false); }],
+  ];
+  const frames = ms => new Promise(res => { let n = 0; const t0 = performance.now(); const f = () => { n++; const t = performance.now() - t0; if (t < ms) requestAnimationFrame(f); else res(n * 1000 / t); }; requestAnimationFrame(f); });
+  const lines = ['Messlauf (je 4 s, bitte nicht bedienen)', ''];
+  for (const [name, off, on] of stages) {
+    box.textContent = lines.join('\n') + `\n${name} …`;
+    off(); await frames(2000); const fps = await frames(3000); on();
+    lines.push(`${name.padEnd(22)} ${fps.toFixed(1).padStart(5)} fps  ${(1000 / fps).toFixed(0).padStart(3)} ms`);
+  }
+  lines.push('', 'Fertig. Tippen zum Schließen.');
+  box.textContent = lines.join('\n'); box.style.pointerEvents = 'auto'; box.onclick = () => box.remove();
+}, 9000);
+
 function tick() {
+  const tStart = performance.now();
+  renderer.info.reset();
   const dt = Math.min(clock.getDelta(), 0.05);
   uTime.value += dt;
   for (const f of frameHooks) f(dt);
@@ -2360,6 +2523,7 @@ function tick() {
   sunNdc.copy(camera.position).addScaledVector(sunDir, 1000).project(camera);
   rays.uniforms.uSunUv.value.set(sunNdc.x * 0.5 + 0.5, sunNdc.y * 0.5 + 0.5);
   rays.uniforms.uAmt.value = 0.25 * wx.rays * smooth(0.1, 0.6, camera.getWorldDirection(fwd).dot(sunDir));
+  rays.enabled = rays.uniforms.uAmt.value > 0.002;          // nothing to add: skip the pass
   lens.uniforms.uSpeed.value = Math.min(1, st.v / 22);
   lens.uniforms.uTime.value = uTime.value; lens.uniforms.uRain.value = rainU.uRain.value; lens.uniforms.uPaint.value = wx.paint;
   if (audio) {
@@ -2383,7 +2547,20 @@ function tick() {
     $('h-cad').textContent = st.trainer && cad.rpm !== null ? cad.rpm.toFixed(0) : '–';
   }
 
-  composer.render();
+  // tablet: the shadows are drawn anew every other frame. Trees, houses and hills keep their shadows exactly (the map
+  // and where it lies are kept together); only a passing car's shadow is a frame late.
+  if (LITE) renderer.shadowMap.needsUpdate = (perf.frame = (perf.frame || 0) + 1) % 2 === 0;
+  if (BENCH.plain) renderer.render(scene, camera); else composer.render();
+  if (dyn.on && !first) dynTick();
+  if (perf.on) {
+    perf.n++; perf.js += performance.now() - tStart; perf.calls += renderer.info.render.calls; perf.tris += renderer.info.render.triangles;
+    const span = performance.now() - perf.t0;
+    if (span >= 1000) {
+      const b = renderer.getDrawingBufferSize(new THREE.Vector2());
+      perf.el.textContent = `${(perf.n * 1000 / span).toFixed(0)} fps · ${(span / perf.n).toFixed(0)} ms · script ${(perf.js / perf.n).toFixed(0)} ms · ${Math.round(perf.calls / perf.n)} draws · ${(perf.tris / perf.n / 1e6).toFixed(1)} M tris · ${b.x}×${b.y}${LITE ? ' · lite' : ''}`;
+      Object.assign(perf, { n: 0, t0: performance.now(), js: 0, calls: 0, tris: 0 });
+    }
+  }
   if (first) { first = false; $('loading').style.opacity = 0; setTimeout(() => $('loading').remove(), 900); }
   requestAnimationFrame(tick);
 }

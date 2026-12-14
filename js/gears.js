@@ -1,7 +1,7 @@
 // Gears: the Daum's own gearbox, read and shifted through ergoFACE's web connection (socket.io, as its web page does).
 // In SIM mode ergoFACE sets the brake from the road gradient and the speed the Daum reports, and that speed is
 // cadence times the gear: a higher gear is harder at the same cadence, as on a real bike.
-// ergoFACE is found at daumbikepi:3000 by default; ?ergoface=host:port changes it (kept in this browser), ?ergoface=off
+// ergoFACE is found at daumbikepi:3000 by default (or on the machine that serves the ride); ?ergoface=host:port changes it (kept in this browser), ?ergoface=off
 // leaves it alone. Shift with Page Up / Page Down, the + and − beside the gear, or say "hochschalten" / "runterschalten".
 const KEY = 'golden-hour-ride-ergoface';
 
@@ -12,7 +12,8 @@ const loadScript = src => new Promise((ok, no) => {
 export async function init(ctx) {
   const q = new URLSearchParams(location.search).get('ergoface');
   if (q) try { localStorage.setItem(KEY, q); } catch {}
-  const host = (q || localStorage.getItem(KEY) || 'daumbikepi:3000').replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  const here = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? 'daumbikepi' : location.hostname;   // served from the Pi itself: ergoFACE is beside it
+  const host = (q || localStorage.getItem(KEY) || here + ':3000').replace(/^https?:\/\//, '').replace(/\/+$/, '');
   if (host === 'off') return;
   const base = (location.protocol === 'https:' ? 'https://' : 'http://') + host;
 
@@ -58,4 +59,5 @@ export async function init(ctx) {
   socket.on('connect', show);
   socket.on('disconnect', show);
   socket.on('gear', g => { gear = +g >= 1 ? +g : null; show(); });   // 0 while the Daum is not in gear mode
+  ctx.st.ergoface?.(socket);                                          // the trainer over WLAN, where there is no Bluetooth
 }
