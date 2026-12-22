@@ -17,6 +17,13 @@ ALLOWED = {'www.hessenschau.de', 'www.tagesschau.de', 'feeds.bbci.co.uk', 'overp
            'api.hoehendaten.de', 'nominatim.openstreetmap.org', 'routing.openstreetmap.de'}
 
 
+def allowed(url):
+    """https to one of the ALLOWED hosts, written plainly: no user name, no other port."""
+    try: u = urllib.parse.urlsplit(url)
+    except ValueError: return False
+    return u.scheme == 'https' and u.netloc.lower() in ALLOWED
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw): super().__init__(*a, directory=ROOT, **kw)
 
@@ -27,15 +34,21 @@ class Handler(SimpleHTTPRequestHandler):
     def _proxy(self, body=None):
         q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         if 'ping' in q: return self._send(200, b'ok', 'text/plain')
-        url = (q.get('url') or [''])[0]; u = urllib.parse.urlsplit(url)
-        if u.scheme != 'https' or u.hostname not in ALLOWED: return self._send(403, b'not allowed', 'text/plain')
+        url = (q.get('url') or [''])[0]
         # curl rather than urllib: the Python that ships with macOS can't talk TLS to some of these servers
-        cmd = ['curl', '-sS', '-L', '--compressed', '-m', '180', '-A', 'golden-hour-ride (local)', '-w', '\n%{http_code} %{content_type}']
+        # -g: brackets in an address are just characters, not a list of addresses. Redirects are followed here, one at a
+        # time, so that each new address is checked against ALLOWED as well.
+        cmd = ['curl', '-q', '-sS', '-g', '--proto', '=https', '--compressed', '-m', '180', '-A', 'golden-hour-ride (local)', '-w', '\n%{http_code} %{redirect_url} %{content_type}']
         if body is not None: cmd += ['--data-binary', '@-', '-H', 'Content-Type: ' + self.headers.get('Content-Type', 'application/octet-stream')]
-        r = subprocess.run(cmd + [url], input=body, capture_output=True)
-        if r.returncode: return self._send(502, r.stderr or b'fetch failed', 'text/plain')
-        data, _, tail = r.stdout.rpartition(b'\n')
-        code, _, ctype = tail.decode().partition(' ')
+        for _ in range(6):
+            if not allowed(url): return self._send(403, b'not allowed', 'text/plain')
+            r = subprocess.run(cmd + ['--', url], input=body, capture_output=True)
+            if r.returncode: return self._send(502, r.stderr or b'fetch failed', 'text/plain')
+            data, _, tail = r.stdout.rpartition(b'\n')
+            code, onward, ctype = tail.decode().split(' ', 2)
+            if not onward or body is not None: break
+            url = onward
+        else: return self._send(502, b'too many redirects', 'text/plain')
         self._send(int(code or 502), data, ctype or 'application/octet-stream')
 
     def _send(self, code, data, ctype):

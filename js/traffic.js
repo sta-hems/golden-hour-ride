@@ -286,7 +286,7 @@ export function init(ctx) {
   range.addEventListener('change', () => { localStorage.setItem(DENS_KEY, step); clearTimeout(hideT); hideT = setTimeout(() => { pop.hidden = true; }, 1200); });   // set: off it goes
   btn.addEventListener('click', () => { if (!on) pop.hidden = true; else show(); });
   let lastS = null;
-  const frame = dt => {
+  const step1 = dt => {
     if (!on) return;
     const ac = ctx.audio(), vol = level('traffic'), me = ctx.st;
     if (lastS !== null && Math.abs(fwd(lastS, me.s) - me.v * dt) > 20 && Math.abs(fwd(me.s, lastS) + me.v * dt) > 20) {
@@ -356,6 +356,8 @@ export function init(ctx) {
       v.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, rel.x / (Math.abs(rel.z) + 4))), now, 0.06);
     }
   };
+  // at most 0.05 s at a time, so the cars keep their distance on a slow device too
+  const frame = dt => { for (let left = dt; left > 1e-6; left -= 0.05) step1(Math.min(left, 0.05)); };
   ctx.st.trafficStep = frame;                           // for checking: one step of the traffic
   return frame;
 }

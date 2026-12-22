@@ -162,6 +162,7 @@ const LITE = (() => {
   return /iPad|iPhone|Android/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));   // iPadOS calls itself a Mac
 })();
 // for finding what holds a slow device back: ?res=0.5 draws fewer pixels still, ?shadows=0 leaves out the sun's shadows
+const MEADOW = LITE ? 150 : 260, MEADOW_AHEAD = MEADOW * 0.3;      // the field of grass round the rider: its width, and how far ahead its middle lies (m)
 const BENCH = {};                                  // parts the ?bench=1 run switches off one at a time
 const QS = new URLSearchParams(location.search), RES = +QS.get('res') > 0 ? Math.min(2, +QS.get('res')) : null, SHADOWS = QS.get('shadows') !== '0';
 const PR = RES ?? (LITE ? 1 : Math.min(devicePixelRatio, 2));
@@ -874,7 +875,7 @@ if (real && COURSE_INFO.vintage) {
     }
   }
   const field = new THREE.DataTexture(data, TW, TW, THREE.RGBAFormat, THREE.FloatType); field.needsUpdate = true;
-  const S = LITE ? 150 : 260, COUNT = 260000, inst = new Float32Array(COUNT * 4), tall = new Float32Array(COUNT), tint = new Float32Array(COUNT * 3), col = new THREE.Color();
+  const S = MEADOW, COUNT = 260000, inst = new Float32Array(COUNT * 4), tall = new Float32Array(COUNT), tint = new Float32Array(COUNT * 3), col = new THREE.Color();
   for (let i = 0; i < COUNT; i++) {
     inst.set([rnd() * S, rnd() * S, rnd() * 6.283, 0.6 + rnd() * 0.6], i * 4);
     tall[i] = 0.3 + rnd() * 0.6;
@@ -886,7 +887,7 @@ if (real && COURSE_INFO.vintage) {
   geo.setAttribute('aInst', new THREE.InstancedBufferAttribute(inst, 4));
   geo.setAttribute('aTall', new THREE.InstancedBufferAttribute(tall, 1));
   geo.setAttribute('color', new THREE.InstancedBufferAttribute(tint, 3));
-  geo.instanceCount = LITE ? 55000 : COUNT;           // a tablet: a smaller field (grass to about 60 m), sparser
+  geo.instanceCount = LITE ? 55000 : COUNT;           // a tablet: a smaller field (grass to about 100 m ahead), sparser
   const mat = new THREE.MeshStandardMaterial({ map: grassMat.map, alphaTest: 0.45, roughness: 1, vertexColors: true });
   mat.onBeforeCompile = s => {
     Object.assign(s.uniforms, { uTime, uField: { value: field }, uMeadowC: uMeadow, uGrassTint, uSnowCover });
@@ -1886,7 +1887,10 @@ const RESUME_KEY = 'golden-hour-ride-resume';
 let resume = null;
 try { resume = JSON.parse(sessionStorage.getItem(RESUME_KEY) || 'null'); sessionStorage.removeItem(RESUME_KEY); } catch {}
 if (resume && (resume.course !== COURSE || Date.now() - resume.t > 120000)) resume = null;
-if (resume) { Object.assign(st, { s: resume.s, dist: resume.dist, target: resume.target, power: resume.target, v: resume.v || 0 }); $('pwr').value = resume.target; }
+if (resume) {
+  const target = resume.trainer ? 0 : resume.target;      // with a trainer the power comes from the bike, once it is back
+  Object.assign(st, { s: resume.s, dist: resume.dist, target, power: resume.target, v: resume.v || 0 }); $('pwr').value = target;
+}
 window.ride = st; st.haze = hazeCol; st.built = st0;
 st.probe = (x, z) => { const r = nearRoad(x, z), sd = nearSide(x, z); return { mesh: meshH(x, z), road: r && { d: r.d, y: r.y, i: r.i }, side: sd && { d: sd.d, y: sd.y } }; };   // for checking: ground and road heights at a point
 st.groundAt = (x, z) => meshH(x, z);
@@ -1895,6 +1899,9 @@ st.goNear = (x, z) => { let b = 0, bd = 1e12; for (let i = 0; i < N; i++) { cons
 st.weather = (n, i) => setWeather(n, i);
 const skip = m => { st.s = (((st.s + m) % LEN) + LEN) % LEN; };
 const setTarget = w => { st.target = Math.min(900, Math.max(0, w)); $('pwr').value = st.target; };
+// the trainer is gone (switched off, out of range, asleep): no power any more, or the rider would go on by himself with
+// the last watts. Only when there was one, so that the slider and the keys keep what they were set to.
+const trainerGone = () => { if (st.trainer) { st.trainer = false; setTarget(0); } };
 addEventListener('keydown', e => {
   if (e.key === 'ArrowUp') setTarget(st.target + 10);
   if (e.key === 'ArrowDown') setTarget(st.target - 10);
@@ -2049,7 +2056,7 @@ async function useTrainer(dev) {
   if (!watched.has(dev)) {
     watched.add(dev);
     dev.addEventListener('gattserverdisconnected', () => {
-      st.trainer = false; clearInterval(bike.timer); bike.dev = bike.point = null; btLabel();
+      trainerGone(); clearInterval(bike.timer); bike.dev = bike.point = null; btLabel();
       rejoin(dev);
     });
   }
@@ -2089,7 +2096,7 @@ st.ergoface = socket => {
   socket.on('power', w => { if (!wifi.on) return; wifi.data = performance.now(); st.trainer = true; setTarget(+w || 0); });
   socket.on('rpm', r => { if (!wifi.on) return; cad.ftms = true; setCadence(+r || 0); });
   socket.on('connect', () => { wifi.sent = null; btLabel(); });
-  socket.on('disconnect', () => { st.trainer = false; btLabel(); });
+  socket.on('disconnect', () => { trainerGone(); btLabel(); });
   btLabel();
   if (wifi.want && resume && resume.trainer) wifiOn(true);
 };
@@ -2097,7 +2104,7 @@ function wifiSendGrade() {
   const now = performance.now(), g = Math.max(-20, Math.min(20, grade)) * HILLS, wait = now - wifi.at;
   if (!wifi.on || !wifi.socket.connected || wait < 250 || (wait < 1000 && wifi.sent !== null && Math.abs(g - wifi.sent) <= 0.5)) return;
   wifi.at = now; wifi.sent = g;
-  if (now - wifi.data > 4000) st.trainer = false;          // no power from the bike for a while (asleep, link down)
+  if (now - wifi.data > 4000) trainerGone();          // no power from the bike for a while (asleep, link down)
   const n = ++wifi.seq;
   wifi.socket.timeout(2000).emit('simulation', { grade: Math.round(g * 100) / 100, crr: 0.004, cw: 0.19, windspeed: 0 }, (err, res) => {
     if (n < wifi.seen || !wifi.on) return;                   // an older answer (or a timeout) coming in after a newer one
@@ -2109,7 +2116,7 @@ function wifiSendGrade() {
 function wifiOn(on) {
   wifi.on = on; wifi.ok = null; wifi.sent = null; clearInterval(wifi.timer);
   if (on) { Object.assign(cad, { rpm: null, revs: null, ftms: true }); wifi.data = performance.now(); wifi.timer = setInterval(wifiSendGrade, 250); }
-  else { st.trainer = false; try { wifi.socket.emit('simulationStop'); } catch {} }
+  else { trainerGone(); try { wifi.socket.emit('simulationStop'); } catch {} }
   btLabel();
 }
 
@@ -2469,31 +2476,36 @@ if (QS.get('bench') === '1') setTimeout(async () => {
 function tick() {
   const tStart = performance.now();
   renderer.info.reset();
-  const dt = Math.min(clock.getDelta(), 0.05);
+  // real time also when the pictures come slowly (down to 4 a second); a longer pause, as with the page hidden, is not ridden
+  const dt = Math.min(clock.getDelta(), 0.25);
   uTime.value += dt;
   for (const f of frameHooks) f(dt);
 
   // power -> speed: gravity, rolling resistance and air drag
-  st.power += (st.target - st.power) * Math.min(1, dt * 3);
-  at(st.s, pose);
-  // The gradient as you feel it on the trainer (Hills %), up and down alike; rider and bike 92 kg (as in ergoFACE),
-  // rolling resistance 0.004, CdA 0.32 m² on the hoods, air 1.204 kg/m³, 97 % through the drivetrain.
-  // Above 72 km/h the rider feathers the brakes, so speed does not run away on a long descent.
-  const v = st.v, slope = pose.t.y * HILLS, brake = v > 20 ? MASS * 0.5 * (v - 20) : 0;
-  const force = st.power * 0.97 / Math.max(v, 1) - MASS * 9.81 * (slope + 0.004) - 0.5 * 1.2041 * 0.32 * v * v - brake;
-  st.v = Math.max(0, v + force / MASS * dt);
-  if (st.v < 0.3 && st.power < 5) st.v = 0;               // stopped and not pedalling: a foot down, no rolling away
-  if (SCENERY !== null) {
-    st.v = v + (5 - v) * Math.min(1, dt);                 // a steady 18 km/h, whatever the gradient
-    scene_t += dt;
-    if (scene_t >= SCENE_PLAN[scene_i][1]) { scene_t = 0; scene_i = (scene_i + 1) % SCENE_PLAN.length; setWeather(SCENE_PLAN[scene_i][0]); }
+  // (in steps of at most 0.05 s, so a slow device rides the same as a fast one)
+  for (let left = dt; left > 1e-6;) {
+    const h = Math.min(left, 0.05); left -= h;
+    st.power += (st.target - st.power) * Math.min(1, h * 3);
+    at(st.s, pose);
+    // The gradient as you feel it on the trainer (Hills %), up and down alike; rider and bike 92 kg (as in ergoFACE),
+    // rolling resistance 0.004, CdA 0.32 m² on the hoods, air 1.204 kg/m³, 97 % through the drivetrain.
+    // Above 72 km/h the rider feathers the brakes, so speed does not run away on a long descent.
+    const v = st.v, slope = pose.t.y * HILLS, brake = v > 20 ? MASS * 0.5 * (v - 20) : 0;
+    const force = st.power * 0.97 / Math.max(v, 1) - MASS * 9.81 * (slope + 0.004) - 0.5 * 1.2041 * 0.32 * v * v - brake;
+    st.v = Math.max(0, v + force / MASS * h);
+    if (st.v < 0.3 && st.power < 5) st.v = 0;               // stopped and not pedalling: a foot down, no rolling away
+    if (SCENERY !== null) {
+      st.v = v + (5 - v) * Math.min(1, h);                 // a steady 18 km/h, whatever the gradient
+      scene_t += h;
+      if (scene_t >= SCENE_PLAN[scene_i][1]) { scene_t = 0; scene_i = (scene_i + 1) % SCENE_PLAN.length; setWeather(SCENE_PLAN[scene_i][0]); }
+    }
+    st.s = (st.s + st.v * h) % LEN; st.dist += st.v * h;
   }
-  st.s = (st.s + st.v * dt) % LEN; st.dist += st.v * dt;
   grade += (pose.t.y * 100 - grade) * Math.min(1, dt * 2);
 
   // camera: follow the lane, look down the road, lean into bends, rock with the pedals
   at(st.s, pose); at(st.s + 9, ahead); at(st.s + 4, probe);
-  uMeadow.value.set(pose.p.x + pose.t.x * 78, pose.p.z + pose.t.z * 78);      // most of the meadow sits in front of you
+  uMeadow.value.set(pose.p.x + pose.t.x * MEADOW_AHEAD, pose.p.z + pose.t.z * MEADOW_AHEAD);      // most of the meadow sits in front of you
   const kappa = -(pose.t.z * probe.t.x - pose.t.x * probe.t.z) / 4;
   lean += (Math.atan(st.v * st.v * kappa / 9.81) * 0.55 - lean) * Math.min(1, dt * 3);
   const effort = Math.min(1, st.power / 300);
