@@ -299,7 +299,20 @@ const st0 = {};        // build counts, for checking
 
 /* ---------- the road line ---------- */
 const ctrl = [];
-if (real) for (const p of real.road) ctrl.push(new V3(p[0], p[1], p[2]));
+if (real) {
+  for (const p of real.road) ctrl.push(new V3(p[0], p[1], p[2]));
+  // Where the loop closes, the surveyed heights of its two ends may not quite meet (Idstein: over a metre, a ramp of 18 %
+  // a few metres long). Spread what is too much over 120 m on either side.
+  const n = ctrl.length, flat = (a, b) => Math.hypot(b.x - a.x, b.z - a.z), slopeOf = (a, b) => (b.y - a.y) / Math.max(flat(a, b), 1);
+  const gap = flat(ctrl[n - 1], ctrl[0]), usual = (slopeOf(ctrl[n - 2], ctrl[n - 1]) + slopeOf(ctrl[0], ctrl[1])) / 2;
+  const step = ctrl[0].y - ctrl[n - 1].y - usual * gap;
+  if (gap < 60 && Math.abs(step) > 0.2 && Math.abs(step) < 5) {
+    for (const dir of [1, -1]) for (let i = dir > 0 ? 0 : n - 1, d = 0; d < 120 && i >= 0 && i < n; i += dir) {
+      ctrl[i].y -= dir * step / 2 * (1 - smooth(0, 120, d));
+      const next = ctrl[i + dir]; if (!next) break; d += flat(ctrl[i], next);
+    }
+  }
+}
 else for (let i = 0; i < 22; i++) {
   const a = i / 22 * Math.PI * 2;
   const r = 430 + 110 * Math.sin(a * 3 + 0.6) + 60 * Math.sin(a * 5 + 2.1);
@@ -1917,6 +1930,9 @@ $('clean').addEventListener('click', e => { e.stopPropagation(); setClean(true);
 addEventListener('click', () => { if (isClean()) setClean(false); });
 addEventListener('keydown', e => { if ((e.key === 'h' || e.key === 'H') && !e.metaKey && !e.ctrlKey && !e.altKey) setClean(!isClean()); });
 $('skip').addEventListener('click', () => skip(250));
+// A gravel bike: rolling resistance of its wider tyres, and drag (half rho CdA, kg/m) sitting fairly upright, CdA 0.40 m².
+// The ride's own speed and the trainer's brake both use these.
+const CRR = 0.007, DRAG = 0.5 * 1.2041 * 0.40;
 /* Smart trainer. Power is read from the Cycling Power service. If the trainer also has the Fitness Machine
    Service (FTMS), the game takes control of it and sends the road gradient, so climbs feel harder on the bike.
    Without FTMS, or if the trainer refuses control, it stays power only. */
@@ -1980,8 +1996,8 @@ function simParams(gradePct) {
   d.setUint8(0, OP_SIM);
   d.setInt16(1, 0, true);                                   // wind speed, 0.001 m/s
   d.setInt16(3, Math.round(gradePct * 100), true);          // gradient, 0.01 %
-  d.setUint8(5, Math.round(0.004 / 0.0001));                // rolling resistance, 0.0001
-  d.setUint8(6, Math.round(0.5 * 1.2 * 0.32 / 0.01));       // drag (half rho CdA), 0.01 kg/m
+  d.setUint8(5, Math.round(CRR / 0.0001));                  // rolling resistance, 0.0001
+  d.setUint8(6, Math.round(DRAG / 0.01));                   // drag (half rho CdA), 0.01 kg/m
   return d;
 }
 
@@ -2106,7 +2122,7 @@ function wifiSendGrade() {
   wifi.at = now; wifi.sent = g;
   if (now - wifi.data > 4000) trainerGone();          // no power from the bike for a while (asleep, link down)
   const n = ++wifi.seq;
-  wifi.socket.timeout(2000).emit('simulation', { grade: Math.round(g * 100) / 100, crr: 0.004, cw: 0.19, windspeed: 0 }, (err, res) => {
+  wifi.socket.timeout(2000).emit('simulation', { grade: Math.round(g * 100) / 100, crr: CRR, cw: Math.round(DRAG * 100) / 100, windspeed: 0 }, (err, res) => {
     if (n < wifi.seen || !wifi.on) return;                   // an older answer (or a timeout) coming in after a newer one
     wifi.seen = n;
     const ok = err ? null : !!(res && res.ok);               // no answer: an ergoFACE that does not take the gradient this way yet
@@ -2305,6 +2321,19 @@ addEventListener('pointerdown', startAudio); addEventListener('keydown', startAu
 
 /* ---------- ride ---------- */
 const MASS = 83 + 9, LANE = (COURSE_INFO.drive === 'right' ? 1 : -1) * 1.75, clock = new THREE.Clock();     // keep left in the UK, right in Germany
+// How fast the rider takes the road at each point: leaning at most about 20 degrees in a bend (3.5 m/s² sideways), and
+// slowing down for it beforehand at 2 m/s², as one does on a descent.
+const bendLimit = (() => {
+  const ds = LEN / N, k = Math.max(1, Math.round(6 / ds)), out = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const a = T[(i - k + N) % N], b = T[(i + k) % N];
+    const turn = Math.abs(Math.atan2(a.x * b.z - a.z * b.x, a.x * b.x + a.z * b.z));
+    out[i] = Math.max(4, Math.min(30, Math.sqrt(3.5 * 2 * k * ds / Math.max(turn, 1e-5))));
+  }
+  for (let n = 2 * N - 1; n >= 0; n--) { const i = n % N, next = out[(i + 1) % N]; out[i] = Math.min(out[i], Math.sqrt(next * next + 2 * 2 * ds)); }
+  return out;
+})();
+st.bendLimit = bendLimit; st.len = LEN;               // for checking
 const pose = mkPose(), ahead = mkPose(), probe = mkPose(), look = new V3(), sunNdc = new V3(), fwd = new V3();
 let lean = 0, phase = 0, grade = 0, huT = 0, first = true;
 // scenery mode's weather, in order, and how many seconds each one stays
@@ -2488,11 +2517,14 @@ function tick() {
     st.power += (st.target - st.power) * Math.min(1, h * 3);
     at(st.s, pose);
     // The gradient as you feel it on the trainer (Hills %), up and down alike; rider and bike 92 kg (as in ergoFACE),
-    // rolling resistance 0.004, CdA 0.32 m² on the hoods, air 1.204 kg/m³, 97 % through the drivetrain.
+    // rolling resistance and drag of a gravel bike (CRR, DRAG above), 97 % through the drivetrain.
     // Above 72 km/h the rider feathers the brakes, so speed does not run away on a long descent.
     const v = st.v, slope = pose.t.y * HILLS, brake = v > 20 ? MASS * 0.5 * (v - 20) : 0;
-    const force = st.power * 0.97 / Math.max(v, 1) - MASS * 9.81 * (slope + 0.004) - 0.5 * 1.2041 * 0.32 * v * v - brake;
+    const force = Math.min(400, st.power * 0.97 / Math.max(v, 0.5)) - MASS * 9.81 * (slope + CRR) - DRAG * v * v - brake;
     st.v = Math.max(0, v + force / MASS * h);
+    // too fast for the bend ahead: brake along the limit (2 m/s²), or at most 4 m/s² when suddenly far above it (after a skip)
+    const bi = st.s / LEN * N, b0 = Math.floor(bi), most = bendLimit[b0 % N] + (bendLimit[(b0 + 1) % N] - bendLimit[b0 % N]) * (bi - b0);
+    if (st.v > most) st.v = Math.max(most, Math.min(st.v, v) - 4 * h);
     if (st.v < 0.3 && st.power < 5) st.v = 0;               // stopped and not pedalling: a foot down, no rolling away
     if (SCENERY !== null) {
       st.v = v + (5 - v) * Math.min(1, h);                 // a steady 18 km/h, whatever the gradient
